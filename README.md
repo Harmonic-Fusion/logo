@@ -2,6 +2,10 @@
 
 Create a Lissajous-based mark for the dance event brand and export web-ready assets (PNG, SVG, and favicons) from the interactive UI.
 
+
+
+![logo](./renders/lissajous_180.png)
+
 ## Requirements
 - Python 3.9+
 - `make` (for convenient setup)
