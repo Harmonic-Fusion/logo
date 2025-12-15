@@ -100,14 +100,29 @@ def deep_copy_color_stops(stops):
         return None
     result = []
     for s in stops:
-        color = s['color']
+        # Position
+        try:
+            pos = float(s.get('position', 0.0))
+        except (TypeError, ValueError):
+            pos = 0.0
+        pos = max(0.0, min(1.0, pos))
+
+        # Color
+        color = s.get('color', '#0000ff')
         # Convert legacy RGB arrays to hex
         if isinstance(color, list):
             color = rgb_to_hex(color)
         # Ensure it's a string (hex format)
         elif not isinstance(color, str):
             color = '#0000ff'  # Default to blue
-        result.append({'position': s['position'], 'color': color})
+        # Optional alpha support (clamped 0-1)
+        try:
+            alpha = float(s.get('alpha', 1.0))
+        except (TypeError, ValueError):
+            alpha = 1.0
+        alpha = max(0.0, min(1.0, alpha))
+
+        result.append({'position': pos, 'color': color, 'alpha': alpha})
     return result
 
 
@@ -162,6 +177,8 @@ def save_parameters(params, filename=PARAMS_FILE):
             params_to_save[key] = float(value)
         elif isinstance(value, np.ndarray):
             params_to_save[key] = value.tolist()
+        elif key == 'CUSTOM_COLORS' and value is not None:
+            params_to_save[key] = deep_copy_color_stops(value)
         elif key == 'Z_ORDER_SEGMENTS' and value is not None:
             params_to_save[key] = deep_copy_z_segments(value)
         else:
@@ -207,7 +224,8 @@ def create_custom_colormap(color_stops, crayons=None, cyclical=True):
     Create a custom colormap from color stops.
     
     Args:
-        color_stops: List of dicts with 'position' (0-1) and 'color' (hex string)
+        color_stops: List of dicts with 'position' (0-1), 'color' (hex string),
+                     and optional 'alpha' (0-1)
         crayons: Optional dict of named colors for CRAYONS.* references
         cyclical: If True, ensure start and end colors match
     
@@ -222,7 +240,13 @@ def create_custom_colormap(color_stops, crayons=None, cyclical=True):
         color_value = resolve_color_reference(stop['color'], crayons)
         if isinstance(color_value, list):
             color_value = rgb_to_hex(color_value)
-        resolved_stops.append({'position': stop['position'], 'color': color_value})
+        alpha_val = stop.get('alpha', 1.0)
+        try:
+            alpha_val = float(alpha_val)
+        except (TypeError, ValueError):
+            alpha_val = 1.0
+        alpha_val = max(0.0, min(1.0, alpha_val))
+        resolved_stops.append({'position': stop['position'], 'color': color_value, 'alpha': alpha_val})
 
     # Sort by position
     sorted_stops = sorted(resolved_stops, key=lambda x: x['position'])
@@ -234,14 +258,23 @@ def create_custom_colormap(color_stops, crayons=None, cyclical=True):
         # Add a tiny buffer after the last custom stop so it is preserved
         if last_stop['position'] < 0.999999:
             buffer_pos = min(0.999999, last_stop['position'] + 1e-6)
-            sorted_stops.append({'position': buffer_pos, 'color': last_stop['color']})
+            sorted_stops.append({
+                'position': buffer_pos,
+                'color': last_stop['color'],
+                'alpha': last_stop['alpha'],
+            })
         # Append the wraparound stop using the first color
-        sorted_stops.append({'position': 1.0, 'color': sorted_stops[0]['color']})
+        sorted_stops.append({
+            'position': 1.0,
+            'color': sorted_stops[0]['color'],
+            'alpha': sorted_stops[0].get('alpha', 1.0),
+        })
     
     # Create colormap - convert hex to RGB
-    cdict = {'red': [], 'green': [], 'blue': []}
+    cdict = {'red': [], 'green': [], 'blue': [], 'alpha': []}
     for stop in sorted_stops:
         pos, color = stop['position'], stop['color']
+        alpha_val = max(0.0, min(1.0, stop.get('alpha', 1.0)))
         # Handle both hex strings and legacy RGB arrays
         if isinstance(color, str):
             try:
@@ -255,6 +288,7 @@ def create_custom_colormap(color_stops, crayons=None, cyclical=True):
         cdict['red'].append((pos, r, r))
         cdict['green'].append((pos, g, g))
         cdict['blue'].append((pos, b, b))
+        cdict['alpha'].append((pos, alpha_val, alpha_val))
     
     return LinearSegmentedColormap('custom', cdict)
 

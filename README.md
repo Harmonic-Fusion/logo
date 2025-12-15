@@ -37,7 +37,7 @@ make freeze         # write current venv pins to requirements-freeze.txt
 - `N_SAMPLES`: curve resolution.
 - `ROTATION_ANGLE`: rotate final figure (degrees).
 - `COLORMAP`: matplotlib colormap name when not using custom colors.
-- `CUSTOM_COLORS`: list of `{position, color}` stops; supports `CRAYONS.*` named colors defined in `CRAYONS`.
+- `CUSTOM_COLORS`: list of `{position, color, alpha?}` stops; supports `CRAYONS.*` named colors defined in `CRAYONS`. Optional `alpha` (0–1) controls per-stop transparency.
 - `COLOR_FILTER`: `none`, `grayscale`, `deuteranopia`, `protanopia`, `tritanopia` for quick accessibility checks.
 - `DRAW_REVERSE`: reverse draw order.
 - `FIG_SIZE_PX`: square canvas size; also adjusts output icon generation.

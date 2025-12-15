@@ -3,8 +3,8 @@
   "B": 3,
   "DELTA": 0.7853981633974483,
   "CYCLES": [
-    0,
-    1.01
+    -0.2,
+    0.9
   ],
   "N_SAMPLES": 3266.0,
   "ROTATION_ANGLE": -90.0,
@@ -15,6 +15,7 @@
     "blue": "#0686eb",
     "dark_blue": "#015b91",
     "dark_blue2": "#003253",
+    "xdark_blue": "#080d1b",
     "dark_purple": "#1f153f",
     "green": "#00bb58",
     "dark_green": "#007100",
@@ -24,59 +25,63 @@
   "Z_ORDER_SEGMENTS": [
     {
       "position": 0.0,
+      "z": 2
+    }, 
+    {
+      "position": 0.25,
+      "z": 0
+    },
+    {
+      "position": 0.75,
       "z": 1
     },
     {
-      "position": 0.035,
+      "position": 0.8,
       "z": 0
     },
     {
-      "position": 0.505,
-      "z": 0
-    },
-    {
-      "position": 0.6,
+      "position": 0.9,
       "z": 1
-    },
-    {
-      "position": 1.0,
-      "z": 0
     }
   ],
   "CUSTOM_COLORS": [
     {
       "position": 0,
-      "color": "CRAYONS.green"
-    },
-    {
-      "position": 0.03,
-      "color": "CRAYONS.green"
-    },
-    {
-      "position": 0.48,
-      "color": "CRAYONS.dark_blue2"
-    },
-    {
-      "position": 0.74,
-      "color": "CRAYONS.dark_blue"
-    },
-    {
-      "position": 0.78,
       "color": "CRAYONS.blue"
     },
     {
-      "position": 0.9,
+      "position": 0.2,
       "color": "CRAYONS.green"
+    },    
+    {
+      "position": 0.45,
+      "color": "CRAYONS.dark_blue2"
+    },
+    {
+      "position": 0.53,
+      "color": "CRAYONS.xdark_blue"
+    },
+    {
+      "position": 0.65,
+      "color": "CRAYONS.dark_blue2"
+    },    
+    {
+      "position": 0.7,
+      "color": "CRAYONS.dark_blue"
+    },
+    {
+      "position": 1.0,
+      "color": "CRAYONS.blue"
     }
   ],
-  "FIG_SIZE_PX": 1000,
-  "MIN_LINEWIDTH": 3,
-  "MAX_LINEWIDTH": 30,
+  "FIG_SIZE_PX": 2000,
+  "MIN_LINEWIDTH": 4,
+  "MAX_LINEWIDTH": 22,
   "LINEWIDTH_EXPONENT": 1,
   "WEIGHT_BASE_OFFSET": 0.845,
-  "WEIGHT_AMPLITUDE": 0.209,
+  "WEIGHT_AMPLITUDE": 0.2,
   "WEIGHT_SIN_FREQ": 5,
-  "WEIGHT_SIN_PHASE": 0.191,
+  "WEIGHT_SIN_PHASE": 0.2,
   "WEIGHT_COS_FREQ": 2.29,
   "WEIGHT_COS_PHASE": -0.741,
   "WEIGHT_X_BLEND_MIN": 0.25,
