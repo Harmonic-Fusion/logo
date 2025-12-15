@@ -3,8 +3,8 @@
   "B": 3,
   "DELTA": 0.7853981633974483,
   "CYCLES": [
-    -0.02,
-    0.985
+    0,
+    1.01
   ],
   "N_SAMPLES": 3266.0,
   "ROTATION_ANGLE": -90.0,
@@ -21,9 +21,35 @@
     "light_blue": "#10b0c9",
     "orange": "#ec9003"
   },
+  "Z_ORDER_SEGMENTS": [
+    {
+      "position": 0.0,
+      "z": 1
+    },
+    {
+      "position": 0.035,
+      "z": 0
+    },
+    {
+      "position": 0.505,
+      "z": 0
+    },
+    {
+      "position": 0.6,
+      "z": 1
+    },
+    {
+      "position": 1.0,
+      "z": 0
+    }
+  ],
   "CUSTOM_COLORS": [
     {
       "position": 0,
+      "color": "CRAYONS.green"
+    },
+    {
+      "position": 0.03,
       "color": "CRAYONS.green"
     },
     {
@@ -43,9 +69,9 @@
       "color": "CRAYONS.green"
     }
   ],
-  "FIG_SIZE_PX": 2002,
-  "MIN_LINEWIDTH": 10,
-  "MAX_LINEWIDTH": 100,
+  "FIG_SIZE_PX": 1000,
+  "MIN_LINEWIDTH": 3,
+  "MAX_LINEWIDTH": 30,
   "LINEWIDTH_EXPONENT": 1,
   "WEIGHT_BASE_OFFSET": 0.845,
   "WEIGHT_AMPLITUDE": 0.209,
@@ -55,5 +81,5 @@
   "WEIGHT_COS_PHASE": -0.741,
   "WEIGHT_X_BLEND_MIN": 0.25,
   "WEIGHT_X_BLEND_MAX": 0.689,
-  "AXIS_LIMIT": 1.3008928571428573
+  "AXIS_LIMIT": 1.5
 }

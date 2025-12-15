@@ -2,7 +2,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.collections import LineCollection
 from matplotlib.widgets import Slider, TextBox, RadioButtons
-from matplotlib.colors import LinearSegmentedColormap
+from matplotlib.colors import LinearSegmentedColormap, Normalize
 import json
 import os
 import queue
@@ -39,6 +39,8 @@ default_params = {
     'WEIGHT_X_BLEND_MIN': 0.3,
     'WEIGHT_X_BLEND_MAX': 0.7,
     'AXIS_LIMIT': 1.1,
+    # Optional per-segment z-order definition (list of {'position': float, 'z': float})
+    'Z_ORDER_SEGMENTS': None,
 }
 
 # Available colormaps
@@ -108,6 +110,26 @@ def deep_copy_color_stops(stops):
         result.append({'position': s['position'], 'color': color})
     return result
 
+
+def deep_copy_z_segments(z_segments):
+    """Deep copy z-order segments while enforcing numeric fields."""
+    if z_segments is None:
+        return None
+    result = []
+    for seg in z_segments:
+        try:
+            pos = float(seg.get('position', 0.0))
+        except (TypeError, ValueError):
+            pos = 0.0
+        try:
+            z_val = float(seg.get('z', 0.0))
+        except (TypeError, ValueError):
+            z_val = 0.0
+        # Clamp position into [0, 1] to avoid surprises
+        pos = max(0.0, min(1.0, pos))
+        result.append({'position': pos, 'z': z_val})
+    return result
+
 # ============================================================================
 # PARAMETER PERSISTENCE
 # ============================================================================
@@ -140,6 +162,8 @@ def save_parameters(params, filename=PARAMS_FILE):
             params_to_save[key] = float(value)
         elif isinstance(value, np.ndarray):
             params_to_save[key] = value.tolist()
+        elif key == 'Z_ORDER_SEGMENTS' and value is not None:
+            params_to_save[key] = deep_copy_z_segments(value)
         else:
             params_to_save[key] = value
     
@@ -164,6 +188,9 @@ def load_parameters(filename=PARAMS_FILE):
         # Convert legacy RGB arrays to hex strings if CUSTOM_COLORS exists
         if 'CUSTOM_COLORS' in params and params['CUSTOM_COLORS'] is not None:
             params['CUSTOM_COLORS'] = deep_copy_color_stops(params['CUSTOM_COLORS'])
+        # Normalize z-order segments if provided
+        if 'Z_ORDER_SEGMENTS' in params and params['Z_ORDER_SEGMENTS'] is not None:
+            params['Z_ORDER_SEGMENTS'] = deep_copy_z_segments(params['Z_ORDER_SEGMENTS'])
         normalize_cycles(params)
         print(f"Loaded parameters from '{filename}'")
         return params
@@ -278,6 +305,41 @@ def apply_color_filter_to_cmap(cmap, filter_name):
     
     return LinearSegmentedColormap.from_list(f"{cmap.name}_{filter_key}", colors)
 
+
+def build_segment_zorders(num_segments, z_segments):
+    """
+    Build per-segment z-order array using step-wise segments.
+    
+    Args:
+        num_segments: Number of segments in the curve
+        z_segments: List of dicts with 'position' (0-1) and 'z'
+    
+    Returns:
+        ndarray of z-order values (length num_segments) or None if unused.
+    """
+    if not z_segments:
+        return None
+    # Prepare sorted, clamped segments
+    cleaned = deep_copy_z_segments(z_segments)
+    cleaned = sorted(cleaned, key=lambda s: s['position'])
+    if not cleaned:
+        return None
+    # Ensure coverage of [0, 1]
+    if cleaned[0]['position'] > 0.0:
+        cleaned.insert(0, {'position': 0.0, 'z': cleaned[0]['z']})
+    if cleaned[-1]['position'] < 1.0:
+        cleaned.append({'position': 1.0, 'z': cleaned[-1]['z']})
+    positions = [s['position'] for s in cleaned]
+    z_values = [s['z'] for s in cleaned]
+    segment_positions = np.linspace(0.0, 1.0, num_segments, endpoint=True)
+    z_orders = np.empty(num_segments)
+    idx = 0
+    for i, pos in enumerate(segment_positions):
+        while idx + 1 < len(positions) and pos >= positions[idx + 1] - 1e-12:
+            idx += 1
+        z_orders[i] = z_values[idx]
+    return z_orders
+
 # ============================================================================
 # PLOT UPDATE FUNCTION
 # ============================================================================
@@ -330,6 +392,7 @@ def update_plot(params):
     
     # Color progression (by time) - normalized to [0, 1]
     c = np.linspace(0, 1, len(t) - 1)
+    color_norm = Normalize(vmin=0.0, vmax=1.0)
     
     # Stroke weight calculation
     w_base = (params['WEIGHT_BASE_OFFSET'] + 
@@ -345,11 +408,35 @@ def update_plot(params):
                   (w_norm**params['LINEWIDTH_EXPONENT']) * 
                   (params['MAX_LINEWIDTH'] - params['MIN_LINEWIDTH']))
     
-    # Create line collection
-    lc = LineCollection(segs, cmap=cmap, array=c, linewidths=linewidths, capstyle="round")
-    
-    # Add to plot
-    ax.add_collection(lc)
+    # Optional per-segment z-order layering
+    z_orders = build_segment_zorders(len(segs), params.get('Z_ORDER_SEGMENTS'))
+    if z_orders is None:
+        lc = LineCollection(
+            segs,
+            cmap=cmap,
+            norm=color_norm,
+            array=c,
+            linewidths=linewidths,
+            capstyle="round",
+        )
+        ax.add_collection(lc)
+    else:
+        # Draw groups by z-order (ascending) to control stacking
+        unique_z = np.unique(z_orders)
+        for z_val in unique_z:
+            mask = z_orders == z_val
+            if not np.any(mask):
+                continue
+            lc = LineCollection(
+                segs[mask],
+                cmap=cmap,
+                norm=color_norm,
+                array=c[mask],
+                linewidths=linewidths[mask],
+                capstyle="round",
+            )
+            lc.set_zorder(z_val)
+            ax.add_collection(lc)
     ax.set_aspect("equal", adjustable="box")
     ax.set_xlim(-params['AXIS_LIMIT'], params['AXIS_LIMIT'])
     ax.set_ylim(-params['AXIS_LIMIT'], params['AXIS_LIMIT'])
@@ -396,7 +483,7 @@ def save_render_outputs(fig):
 params = load_parameters()
 
 # Create main plot figure using pixel size (square)
-_fig_dpi = 100
+_fig_dpi = 200
 fig_size_px = params.get('FIG_SIZE_PX', default_params['FIG_SIZE_PX'])
 fig_plot = plt.figure("Lissajous Curve",
                      figsize=(fig_size_px / _fig_dpi, fig_size_px / _fig_dpi),
@@ -647,19 +734,19 @@ def apply_params_to_ui(new_params):
     update_plot(params)
 
 
-def on_changed(name: str, val: float):
-    update_from_slider(name, val)
+def make_slider_changed(name: str):
+    return lambda val: update_from_slider(name, val)
 
 # Connect all sliders
 for name, slider in sliders.items():
-    slider.on_changed(on_changed)
+    slider.on_changed(make_slider_changed(name))
 
-def on_submit(name: str, text: str):
-    update_from_textbox(name, text)
+def make_textbox_submit(name: str):
+    return lambda text: update_from_textbox(name, text)
 
 # Connect all textboxes
 for name, textbox in text_boxes.items():
-    textbox.on_submit(on_submit) # type: ignore
+    textbox.on_submit(make_textbox_submit(name)) # type: ignore
 
 # Connect colormap radio buttons
 # colormap_radio.on_clicked(update_colormap)
