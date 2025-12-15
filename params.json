@@ -1,0 +1,59 @@
+{
+  "A": 2,
+  "B": 3,
+  "DELTA": 0.7853981633974483,
+  "CYCLES": [
+    -0.02,
+    0.985
+  ],
+  "N_SAMPLES": 3266.0,
+  "ROTATION_ANGLE": -90.0,
+  "COLORMAP": "hot",
+  "COLOR_FILTER": "none",
+  "DRAW_REVERSE": false,
+  "CRAYONS": {
+    "blue": "#0686eb",
+    "dark_blue": "#015b91",
+    "dark_blue2": "#003253",
+    "dark_purple": "#1f153f",
+    "green": "#00bb58",
+    "dark_green": "#007100",
+    "light_blue": "#10b0c9",
+    "orange": "#ec9003"
+  },
+  "CUSTOM_COLORS": [
+    {
+      "position": 0,
+      "color": "CRAYONS.green"
+    },
+    {
+      "position": 0.48,
+      "color": "CRAYONS.dark_blue2"
+    },
+    {
+      "position": 0.74,
+      "color": "CRAYONS.dark_blue"
+    },
+    {
+      "position": 0.78,
+      "color": "CRAYONS.blue"
+    },
+    {
+      "position": 0.9,
+      "color": "CRAYONS.green"
+    }
+  ],
+  "FIG_SIZE_PX": 2002,
+  "MIN_LINEWIDTH": 10,
+  "MAX_LINEWIDTH": 100,
+  "LINEWIDTH_EXPONENT": 1,
+  "WEIGHT_BASE_OFFSET": 0.845,
+  "WEIGHT_AMPLITUDE": 0.209,
+  "WEIGHT_SIN_FREQ": 5,
+  "WEIGHT_SIN_PHASE": 0.191,
+  "WEIGHT_COS_FREQ": 2.29,
+  "WEIGHT_COS_PHASE": -0.741,
+  "WEIGHT_X_BLEND_MIN": 0.25,
+  "WEIGHT_X_BLEND_MAX": 0.689,
+  "AXIS_LIMIT": 1.3008928571428573
+}

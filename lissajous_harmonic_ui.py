@@ -1,0 +1,736 @@
+import numpy as np
+import matplotlib.pyplot as plt
+from matplotlib.collections import LineCollection
+from matplotlib.widgets import Slider, TextBox, RadioButtons
+from matplotlib.colors import LinearSegmentedColormap
+import json
+import os
+import queue
+import threading
+import time
+from PIL import Image
+
+# ============================================================================
+# DEFAULT PARAMETERS
+# ============================================================================
+
+default_params = {
+    'A': 2,
+    'B': 3,
+    'DELTA': np.pi / 4,
+    'CYCLES': [0.0, 1.1],
+    'N_SAMPLES': 6000,
+    'ROTATION_ANGLE': -90,
+    'COLORMAP': 'winter',
+    'COLOR_FILTER': 'none',  # Post-processing filter for colors
+    'DRAW_REVERSE': False,
+    'CRAYONS': {},  # Named color references usable inside CUSTOM_COLORS
+    'CUSTOM_COLORS': None,  # If set, use custom colors; otherwise use COLORMAP
+    'FIG_SIZE_PX': 800,  # Square figure size in pixels
+    'MIN_LINEWIDTH': 4,
+    'MAX_LINEWIDTH': 30,
+    'LINEWIDTH_EXPONENT': 4,
+    'WEIGHT_BASE_OFFSET': 0.55,
+    'WEIGHT_AMPLITUDE': 0.45,
+    'WEIGHT_SIN_FREQ': 5,
+    'WEIGHT_SIN_PHASE': 0.2,
+    'WEIGHT_COS_FREQ': 2,
+    'WEIGHT_COS_PHASE': -0.7,
+    'WEIGHT_X_BLEND_MIN': 0.3,
+    'WEIGHT_X_BLEND_MAX': 0.7,
+    'AXIS_LIMIT': 1.1,
+}
+
+# Available colormaps
+colormaps = ['winter', 'viridis', 'plasma', 'inferno', 'magma', 'coolwarm', 
+             'rainbow', 'turbo', 'jet', 'hot', 'cool', 'spring', 'summer', 'autumn']
+
+# Available color filters (label, value)
+color_filter_options = [
+    ('None', 'none'),
+    ('Grayscale', 'grayscale'),
+    ('Deuteranopia', 'deuteranopia'),
+    ('Protanopia', 'protanopia'),
+    ('Tritanopia', 'tritanopia'),
+]
+filter_label_to_value = {label: value for label, value in color_filter_options}
+filter_value_to_index = {value: idx for idx, (_, value) in enumerate(color_filter_options)}
+
+# Parameter file path
+PARAMS_FILE = 'params.json'
+WATCH_INTERVAL_SEC = 1.0
+WATCH_INTERVAL_MS = int(WATCH_INTERVAL_SEC * 1000)
+suppress_callbacks = False
+params_watcher_stop = threading.Event()
+params_reload_queue: queue.Queue[dict] = queue.Queue()
+# Output render settings
+OUTPUT_DIR = 'renders'
+OUTPUT_BASENAME = 'lissajous'
+# Icon generation settings (sizes in pixels)
+ICON_SIZES_PX = [16, 32, 48, 64, 96, 128, 180, 192, 256, 512]
+FAVICON_SIZES_PX = [16, 32, 48]
+# Background color for main render
+BG_COLOR = '#1F1F1F'
+
+# ============================================================================
+# COLOR HELPERS
+# ============================================================================
+
+def rgb_to_hex(rgb):
+    """Convert RGB [0-1] to hex string."""
+    return '#{:02x}{:02x}{:02x}'.format(int(rgb[0]*255), int(rgb[1]*255), int(rgb[2]*255))
+
+def hex_to_rgb(hex_str):
+    """Convert hex string to RGB [0-1]."""
+    hex_str = hex_str.lstrip('#')
+    return [int(hex_str[i:i+2], 16)/255.0 for i in (0, 2, 4)]
+
+def resolve_color_reference(color, crayons):
+    """Resolve CRAYONS.* references to hex strings when available."""
+    if isinstance(color, str) and color.startswith('CRAYONS.'):
+        key = color.split('.', 1)[1]
+        return crayons.get(key, color)
+    return color
+
+def deep_copy_color_stops(stops):
+    """Deep copy color stops and convert colors to hex strings."""
+    if stops is None:
+        return None
+    result = []
+    for s in stops:
+        color = s['color']
+        # Convert legacy RGB arrays to hex
+        if isinstance(color, list):
+            color = rgb_to_hex(color)
+        # Ensure it's a string (hex format)
+        elif not isinstance(color, str):
+            color = '#0000ff'  # Default to blue
+        result.append({'position': s['position'], 'color': color})
+    return result
+
+# ============================================================================
+# PARAMETER PERSISTENCE
+# ============================================================================
+
+def normalize_cycles(params):
+    """Ensure cycles are stored as [start, end] list and provide helpers."""
+    cycles_value = params.get('CYCLES', default_params['CYCLES'])
+    if isinstance(cycles_value, (int, float, np.integer, np.floating)):
+        start_cycle, end_cycle = 0.0, float(cycles_value)
+    elif isinstance(cycles_value, (list, tuple)) and len(cycles_value) >= 2:
+        start_cycle, end_cycle = float(cycles_value[0]), float(cycles_value[1])
+    else:
+        start_cycle, end_cycle = default_params['CYCLES']
+    params['CYCLES'] = [start_cycle, end_cycle]
+    # Helper entries for UI controls (not persisted)
+    params['CYCLES_START'] = start_cycle
+    params['CYCLES_END'] = end_cycle
+    return params
+
+def save_parameters(params, filename=PARAMS_FILE):
+    """Save parameters to a JSON file."""
+    # Keep CYCLES normalized and avoid persisting helper keys
+    normalize_cycles(params)
+    # Convert numpy types to native Python types for JSON serialization
+    params_to_save = {}
+    for key, value in params.items():
+        if key in ['CYCLES_START', 'CYCLES_END']:
+            continue
+        if isinstance(value, (np.integer, np.floating)):
+            params_to_save[key] = float(value)
+        elif isinstance(value, np.ndarray):
+            params_to_save[key] = value.tolist()
+        else:
+            params_to_save[key] = value
+    
+    try:
+        with open(filename, 'w') as f:
+            json.dump(params_to_save, f, indent=2)
+    except Exception as e:
+        print(f"Error saving parameters: {e}")
+
+def load_parameters(filename=PARAMS_FILE):
+    """Load parameters from a JSON file, or return defaults if file doesn't exist."""
+    if not os.path.exists(filename):
+        print(f"Parameter file '{filename}' not found. Using default parameters.")
+        return normalize_cycles(default_params.copy())
+    
+    try:
+        with open(filename, 'r') as f:
+            loaded_params = json.load(f)
+        # Merge with defaults to ensure all keys exist
+        params = default_params.copy()
+        params.update(loaded_params)
+        # Convert legacy RGB arrays to hex strings if CUSTOM_COLORS exists
+        if 'CUSTOM_COLORS' in params and params['CUSTOM_COLORS'] is not None:
+            params['CUSTOM_COLORS'] = deep_copy_color_stops(params['CUSTOM_COLORS'])
+        normalize_cycles(params)
+        print(f"Loaded parameters from '{filename}'")
+        return params
+    except Exception as e:
+        print(f"Error loading parameters from '{filename}': {e}, using defaults")
+        return normalize_cycles(default_params.copy())
+
+# ============================================================================
+# CUSTOM COLORMAP CREATION
+# ============================================================================
+
+def create_custom_colormap(color_stops, crayons=None, cyclical=True):
+    """
+    Create a custom colormap from color stops.
+    
+    Args:
+        color_stops: List of dicts with 'position' (0-1) and 'color' (hex string)
+        crayons: Optional dict of named colors for CRAYONS.* references
+        cyclical: If True, ensure start and end colors match
+    
+    Returns:
+        LinearSegmentedColormap
+    """
+    crayons = crayons or {}
+
+    # Resolve CRAYONS references and legacy RGB arrays without mutating inputs
+    resolved_stops = []
+    for stop in color_stops:
+        color_value = resolve_color_reference(stop['color'], crayons)
+        if isinstance(color_value, list):
+            color_value = rgb_to_hex(color_value)
+        resolved_stops.append({'position': stop['position'], 'color': color_value})
+
+    # Sort by position
+    sorted_stops = sorted(resolved_stops, key=lambda x: x['position'])
+    
+    # Ensure cyclical: keep user's last stop and append a small buffer
+    # plus a closing stop that returns to the first color.
+    if cyclical and len(sorted_stops) > 0:
+        last_stop = sorted_stops[-1]
+        # Add a tiny buffer after the last custom stop so it is preserved
+        if last_stop['position'] < 0.999999:
+            buffer_pos = min(0.999999, last_stop['position'] + 1e-6)
+            sorted_stops.append({'position': buffer_pos, 'color': last_stop['color']})
+        # Append the wraparound stop using the first color
+        sorted_stops.append({'position': 1.0, 'color': sorted_stops[0]['color']})
+    
+    # Create colormap - convert hex to RGB
+    cdict = {'red': [], 'green': [], 'blue': []}
+    for stop in sorted_stops:
+        pos, color = stop['position'], stop['color']
+        # Handle both hex strings and legacy RGB arrays
+        if isinstance(color, str):
+            try:
+                rgb = hex_to_rgb(color)
+            except ValueError:
+                rgb = hex_to_rgb('#0000ff')
+        else:
+            # Legacy format - convert RGB [0-1] array
+            rgb = color if len(color) >= 3 else [0, 0, 1]
+        r, g, b = rgb[0], rgb[1], rgb[2]
+        cdict['red'].append((pos, r, r))
+        cdict['green'].append((pos, g, g))
+        cdict['blue'].append((pos, b, b))
+    
+    return LinearSegmentedColormap('custom', cdict)
+
+# ============================================================================
+# COLOR FILTERS
+# ============================================================================
+
+COLOR_FILTER_MATRICES = {
+    # Matrices approximate common color-vision deficiencies
+    'protanopia': np.array([
+        [0.56667, 0.43333, 0.0],
+        [0.55833, 0.44167, 0.0],
+        [0.0,      0.24167, 0.75833],
+    ]),
+    'deuteranopia': np.array([
+        [0.625, 0.375, 0.0],
+        [0.7,   0.3,   0.0],
+        [0.0,   0.3,   0.7],
+    ]),
+    'tritanopia': np.array([
+        [0.95,  0.05,   0.0],
+        [0.0,   0.43333,0.56667],
+        [0.0,   0.475,  0.525],
+    ]),
+}
+
+def apply_color_filter_to_cmap(cmap, filter_name):
+    """
+    Return a colormap with a color-vision filter applied.
+    
+    Args:
+        cmap: Matplotlib colormap instance
+        filter_name: One of the values from color_filter_options
+    """
+    filter_key = (filter_name or 'none').lower()
+    if filter_key == 'none':
+        return cmap
+    
+    colors = cmap(np.linspace(0, 1, 256))
+    if filter_key == 'grayscale':
+        luminance = np.dot(colors[:, :3], [0.299, 0.587, 0.114])
+        colors[:, :3] = luminance[:, None]
+    elif filter_key in COLOR_FILTER_MATRICES:
+        matrix = COLOR_FILTER_MATRICES[filter_key]
+        colors[:, :3] = np.clip(colors[:, :3] @ matrix.T, 0, 1)
+    else:
+        return cmap
+    
+    return LinearSegmentedColormap.from_list(f"{cmap.name}_{filter_key}", colors)
+
+# ============================================================================
+# PLOT UPDATE FUNCTION
+# ============================================================================
+
+def update_plot(params):
+    """Generate and update the Lissajous curve plot with given parameters."""
+    # Clear the axis
+    ax.clear()
+    ax.set_facecolor(BG_COLOR)
+    
+    # Generate time array
+    cycles_value = params.get('CYCLES', default_params['CYCLES'])
+    if isinstance(cycles_value, (list, tuple)) and len(cycles_value) >= 2:
+        start_cycle, end_cycle = cycles_value[0], cycles_value[1]
+    else:
+        start_cycle, end_cycle = 0.0, float(cycles_value)
+    t = np.linspace(start_cycle * 2*np.pi, end_cycle * 2*np.pi, int(params['N_SAMPLES']))
+    if params.get('DRAW_REVERSE'):
+        t = t[::-1]
+    
+    # Generate Lissajous curve
+    x = np.sin(params['A'] * t + params['DELTA'])
+    y = np.sin(params['B'] * t)
+    
+    # Apply rotation
+    if params['ROTATION_ANGLE'] != 0:
+        angle_rad = np.deg2rad(params['ROTATION_ANGLE'])
+        cos_a = np.cos(angle_rad)
+        sin_a = np.sin(angle_rad)
+        x_rotated = x * cos_a - y * sin_a
+        y_rotated = x * sin_a + y * cos_a
+        x, y = x_rotated, y_rotated
+    
+    # Build line segments for per-segment color + per-segment linewidth
+    pts = np.column_stack([x, y])
+    segs = np.stack([pts[:-1], pts[1:]], axis=1)
+    
+    # Get colormap (custom or built-in)
+    if params.get('CUSTOM_COLORS') and len(params.get('CUSTOM_COLORS', [])) >= 2:
+        cmap = create_custom_colormap(
+            params['CUSTOM_COLORS'],
+            params.get('CRAYONS', {}),
+            cyclical=True
+        )
+    else:
+        cmap = plt.get_cmap(params['COLORMAP'])
+    
+    # Apply optional post-processing color filter
+    cmap = apply_color_filter_to_cmap(cmap, params.get('COLOR_FILTER', 'none'))
+    
+    # Color progression (by time) - normalized to [0, 1]
+    c = np.linspace(0, 1, len(t) - 1)
+    
+    # Stroke weight calculation
+    w_base = (params['WEIGHT_BASE_OFFSET'] + 
+              params['WEIGHT_AMPLITUDE'] * np.sin(params['WEIGHT_SIN_FREQ'] * t[:-1] + params['WEIGHT_SIN_PHASE']) * 
+              np.cos(params['WEIGHT_COS_FREQ'] * t[:-1] + params['WEIGHT_COS_PHASE']))
+    
+    # Normalize x to [0, 1] and blend with base weight
+    x_weight = (x[:-1] + 1) / 2  # maps [-1, 1] to [0, 1]
+    w_raw = w_base * (params['WEIGHT_X_BLEND_MIN'] + 
+                      (params['WEIGHT_X_BLEND_MAX'] - params['WEIGHT_X_BLEND_MIN']) * x_weight)
+    w_norm = (w_raw - w_raw.min()) / (w_raw.max() - w_raw.min())
+    linewidths = (params['MIN_LINEWIDTH'] + 
+                  (w_norm**params['LINEWIDTH_EXPONENT']) * 
+                  (params['MAX_LINEWIDTH'] - params['MIN_LINEWIDTH']))
+    
+    # Create line collection
+    lc = LineCollection(segs, cmap=cmap, array=c, linewidths=linewidths, capstyle="round")
+    
+    # Add to plot
+    ax.add_collection(lc)
+    ax.set_aspect("equal", adjustable="box")
+    ax.set_xlim(-params['AXIS_LIMIT'], params['AXIS_LIMIT'])
+    ax.set_ylim(-params['AXIS_LIMIT'], params['AXIS_LIMIT'])
+    ax.axis("off")
+    
+    # Update the plot figure specifically
+    ax.figure.canvas.draw_idle()
+    save_render_outputs(ax.figure)
+
+
+def save_render_outputs(fig):
+    """Save current render to SVG/PNG variants and generate favicons/icons."""
+    try:
+        os.makedirs(OUTPUT_DIR, exist_ok=True)
+        save_kwargs = dict(bbox_inches='tight', pad_inches=0)
+        base_path = os.path.join(OUTPUT_DIR, OUTPUT_BASENAME)
+        # Standard SVG and PNG
+        fig.savefig(f"{base_path}.svg", format='svg', **save_kwargs)
+        fig.savefig(f"{base_path}.png", format='png', facecolor=fig.get_facecolor(), **save_kwargs)
+        # Transparent PNG variant
+        fig.savefig(f"{base_path}_transparent.png", format='png', transparent=True, **save_kwargs)
+        # Generate favicon.ico and multiple icon sizes from the transparent PNG
+        transparent_png = f"{base_path}_transparent.png"
+        if os.path.exists(transparent_png):
+            try:
+                with Image.open(transparent_png) as img:
+                    img = img.convert("RGBA")
+                    for size in ICON_SIZES_PX:
+                        icon_path = f"{base_path}_{size}.png"
+                        img.resize((size, size), resample=Image.LANCZOS).save(icon_path, format='PNG')
+                    favicon_path = os.path.join(OUTPUT_DIR, "favicon.ico")
+                    img.save(favicon_path, format='ICO', sizes=[(s, s) for s in FAVICON_SIZES_PX])
+            except Exception as icon_err:
+                print(f"Error generating icons: {icon_err}")
+    except Exception as e:
+        print(f"Error saving render outputs: {e}")
+
+# ============================================================================
+# MAIN PLOT WINDOW
+# ============================================================================
+
+# Parameters container (shared between windows)
+# Try to load from file, otherwise use defaults
+params = load_parameters()
+
+# Create main plot figure using pixel size (square)
+_fig_dpi = 100
+fig_size_px = params.get('FIG_SIZE_PX', default_params['FIG_SIZE_PX'])
+fig_plot = plt.figure("Lissajous Curve",
+                     figsize=(fig_size_px / _fig_dpi, fig_size_px / _fig_dpi),
+                     dpi=_fig_dpi)
+ax = fig_plot.add_subplot(111)
+fig_plot.patch.set_facecolor(BG_COLOR)
+ax.set_facecolor(BG_COLOR)
+
+# Create initial plot
+update_plot(params)
+
+# ============================================================================
+# CONTROL WINDOW
+# ============================================================================
+
+# Create separate control window
+fig_controls = plt.figure("Controls", figsize=(8, 12))
+control_panel = fig_controls.add_subplot(111)
+control_panel.axis('off')
+
+# Radio for drawing direction (left margin)
+reverse_ax = plt.axes((0.05, 0.78, 0.15, 0.1), figure=fig_controls)
+reverse_radio = RadioButtons(reverse_ax, ('Forward', 'Reverse'))
+reverse_radio.set_active(1 if params.get('DRAW_REVERSE') else 0)
+
+# Radio for color filters (accessibility tools)
+color_filter_ax = plt.axes((0.05, 0.53, 0.18, 0.22), figure=fig_controls)
+color_filter_labels = [label for label, _ in color_filter_options]
+color_filter_radio = RadioButtons(color_filter_ax, color_filter_labels)
+color_filter_radio.set_active(filter_value_to_index.get(params.get('COLOR_FILTER', 'none').lower(), 0))
+
+# Slider and textbox parameters
+slider_width = 0.35
+slider_height = 0.015
+textbox_width = 0.12
+textbox_height = 0.02
+slider_spacing = 0.03
+left_margin = 0.25  # Moved right to make room for labels
+slider_left = left_margin
+textbox_left = left_margin + slider_width + 0.02
+top_start = 0.98
+
+sliders = {}
+text_boxes: dict[str, TextBox] = {}
+
+def set_textbox_value(name, value):
+    """Helper to format and set textbox value consistently."""
+    if name in ['A', 'B', 'N_SAMPLES', 'ROTATION_ANGLE', 'FIG_SIZE_PX']:
+        text_boxes[name].set_val(str(int(value)))
+    elif name in ['CYCLES_START', 'CYCLES_END', 'MIN_LINEWIDTH', 'MAX_LINEWIDTH', 'LINEWIDTH_EXPONENT', 
+                  'WEIGHT_SIN_FREQ', 'WEIGHT_COS_FREQ']:
+        text_boxes[name].set_val(f"{value:.2f}")
+    elif name == 'DELTA':
+        text_boxes[name].set_val(f"{value:.4f}")
+    else:
+        text_boxes[name].set_val(f"{value:.3f}")
+
+def create_slider_and_textbox(name, label, valmin, valmax, valinit, row, fmt='%.2f', textbox_fmt='%.3f'):
+    """Helper to create both a slider and textbox for a parameter."""
+    y_pos = top_start - row * slider_spacing
+    
+    # Create slider
+    ax_slider = plt.axes([slider_left, y_pos, slider_width, slider_height], figure=fig_controls)
+    slider = Slider(ax_slider, label, valmin, valmax, valinit=valinit, valfmt=fmt)
+    sliders[name] = slider
+    
+    # Create textbox
+    ax_textbox = plt.axes([textbox_left, y_pos, textbox_width, textbox_height], figure=fig_controls)
+    # Format the initial value properly
+    try:
+        if textbox_fmt == '%.0f':
+            initial_text = str(int(valinit))
+        else:
+            # Use old-style % formatting
+            initial_text = textbox_fmt % float(valinit)
+    except (ValueError, TypeError):
+        initial_text = str(valinit)
+    textbox = TextBox(ax_textbox, '', initial=initial_text)
+    text_boxes[name] = textbox
+    
+    return slider, textbox
+
+row = 0.0
+
+# Section: Lissajous Curve
+control_panel.text(0.5, top_start - row * slider_spacing, 'LISSAJOUS CURVE', 
+                   ha='center', fontsize=11, fontweight='bold', transform=control_panel.transAxes)
+row += 1.5
+create_slider_and_textbox('A', 'A (freq x)', 1, 10, params['A'], row, '%.0f', '%.1f')
+row += 1
+create_slider_and_textbox('B', 'B (freq y)', 1, 10, params['B'], row, '%.0f', '%.1f')
+row += 1
+create_slider_and_textbox('DELTA', 'Delta (phase)', 0, 2*np.pi, params['DELTA'], row, '%.2f', '%.4f')
+row += 1
+create_slider_and_textbox('CYCLES_START', 'Cycles start', -0.1, 1.1, params['CYCLES'][0], row, '%.2f', '%.3f')
+row += 1
+create_slider_and_textbox('CYCLES_END', 'Cycles end', -0.1, 1.1, params['CYCLES'][1], row, '%.2f', '%.3f')
+row += 1.5
+
+# Section: Sampling & Rotation
+control_panel.text(0.5, top_start - row * slider_spacing, 'SAMPLING & ROTATION', 
+                   ha='center', fontsize=11, fontweight='bold', transform=control_panel.transAxes)
+row += 1.5
+create_slider_and_textbox('N_SAMPLES', 'Samples', 1000, 10000, params['N_SAMPLES'], row, '%.0f', '%.0f')
+row += 1
+create_slider_and_textbox('ROTATION_ANGLE', 'Rotation (°)', -180, 180, params['ROTATION_ANGLE'], row, '%.0f', '%.1f')
+row += 1.5
+
+
+# Section: Line Width
+control_panel.text(0.5, top_start - row * slider_spacing, 'LINE WIDTH', 
+                   ha='center', fontsize=11, fontweight='bold', transform=control_panel.transAxes)
+row += 1.5
+create_slider_and_textbox('MIN_LINEWIDTH', 'Min width', 1, 20, params['MIN_LINEWIDTH'], row, '%.1f', '%.2f')
+row += 1
+create_slider_and_textbox('MAX_LINEWIDTH', 'Max width', 10, 50, params['MAX_LINEWIDTH'], row, '%.1f', '%.2f')
+row += 1
+create_slider_and_textbox('LINEWIDTH_EXPONENT', 'Exponent', 1, 8, params['LINEWIDTH_EXPONENT'], row, '%.1f', '%.2f')
+row += 1.5
+
+# Section: Weight Parameters
+control_panel.text(0.5, top_start - row * slider_spacing, 'WEIGHT PARAMETERS', 
+                   ha='center', fontsize=11, fontweight='bold', transform=control_panel.transAxes)
+row += 1.5
+create_slider_and_textbox('WEIGHT_BASE_OFFSET', 'Base offset', 0, 1, params['WEIGHT_BASE_OFFSET'], row)
+row += 1
+create_slider_and_textbox('WEIGHT_AMPLITUDE', 'Amplitude', 0, 1, params['WEIGHT_AMPLITUDE'], row)
+row += 1
+create_slider_and_textbox('WEIGHT_SIN_FREQ', 'Sin frequency', 0, 10, params['WEIGHT_SIN_FREQ'], row, '%.1f', '%.2f')
+row += 1
+create_slider_and_textbox('WEIGHT_SIN_PHASE', 'Sin phase', -np.pi, np.pi, params['WEIGHT_SIN_PHASE'], row)
+row += 1
+create_slider_and_textbox('WEIGHT_COS_FREQ', 'Cos frequency', 0, 10, params['WEIGHT_COS_FREQ'], row, '%.1f', '%.2f')
+row += 1
+create_slider_and_textbox('WEIGHT_COS_PHASE', 'Cos phase', -np.pi, np.pi, params['WEIGHT_COS_PHASE'], row)
+row += 1
+create_slider_and_textbox('WEIGHT_X_BLEND_MIN', 'X blend min', 0, 1, params['WEIGHT_X_BLEND_MIN'], row)
+row += 1
+create_slider_and_textbox('WEIGHT_X_BLEND_MAX', 'X blend max', 0, 1, params['WEIGHT_X_BLEND_MAX'], row)
+row += 1.5
+
+# Section: Display
+control_panel.text(0.5, top_start - row * slider_spacing, 'DISPLAY', 
+                   ha='center', fontsize=11, fontweight='bold', transform=control_panel.transAxes)
+row += 1.5
+create_slider_and_textbox('AXIS_LIMIT', 'Axis limit', 0.5, 2.0, params['AXIS_LIMIT'], row)
+row += 1
+create_slider_and_textbox('FIG_SIZE_PX', 'Size (px)', 200, 2000, params['FIG_SIZE_PX'], row, '%.0f', '%.0f')
+
+# ============================================================================
+# UPDATE CALLBACKS
+# ============================================================================
+
+def update_from_slider(name, val=None):
+    """Update parameter from slider and sync textbox."""
+    global suppress_callbacks
+    if suppress_callbacks:
+        return
+    if name in ['CYCLES_START', 'CYCLES_END']:
+        params[name] = sliders[name].val
+        params['CYCLES'] = [
+            params.get('CYCLES_START', params['CYCLES'][0]),
+            params.get('CYCLES_END', params['CYCLES'][1])
+        ]
+    else:
+        params[name] = sliders[name].val
+    set_textbox_value(name, params[name])
+    if name == 'FIG_SIZE_PX':
+        # Resize figure (square) based on pixel size and current dpi
+        dpi = fig_plot.get_dpi()
+        size_in = params['FIG_SIZE_PX'] / dpi
+        fig_plot.set_size_inches(size_in, size_in, forward=True)
+    update_plot(params)
+    save_parameters(params)  # Save to file on change
+
+def update_from_textbox(name, text):
+    """Update parameter from textbox and sync slider."""
+    global suppress_callbacks
+    if suppress_callbacks:
+        return
+    try:
+        value = float(text)
+        # Clamp to slider range
+        slider = sliders[name]
+        value = max(slider.valmin, min(slider.valmax, value))
+        params[name] = value
+        if name in ['CYCLES_START', 'CYCLES_END']:
+            params['CYCLES'] = [
+                params.get('CYCLES_START', params['CYCLES'][0]),
+                params.get('CYCLES_END', params['CYCLES'][1])
+            ]
+        # Update slider
+        slider.set_val(value)
+        if name == 'FIG_SIZE_PX':
+            dpi = fig_plot.get_dpi()
+            size_in = params['FIG_SIZE_PX'] / dpi
+            fig_plot.set_size_inches(size_in, size_in, forward=True)
+        update_plot(params)
+        save_parameters(params)  # Save to file on change
+    except ValueError:
+        # Invalid input, revert to current value
+        set_textbox_value(name, params[name])
+
+def update_colormap(label):
+    """Update colormap from radio buttons."""
+    if suppress_callbacks:
+        return
+    params['COLORMAP'] = label
+    update_plot(params)
+    save_parameters(params)  # Save to file on change
+
+def update_color_filter(label):
+    """Apply post-processing color filter."""
+    if suppress_callbacks:
+        return
+    params['COLOR_FILTER'] = filter_label_to_value.get(label, 'none')
+    update_plot(params)
+    save_parameters(params)
+
+def update_direction(label):
+    """Toggle drawing direction forward/reverse."""
+    if suppress_callbacks:
+        return
+    params['DRAW_REVERSE'] = label == 'Reverse'
+    update_plot(params)
+    save_parameters(params)
+
+def apply_params_to_ui(new_params):
+    """Apply newly loaded params to sliders/textboxes and refresh plot."""
+    global suppress_callbacks
+    suppress_callbacks = True
+    params.clear()
+    params.update(new_params)
+    for name, slider in sliders.items():
+        if name in params:
+            slider.set_val(params[name])
+    for name in text_boxes:
+        if name in params:
+            set_textbox_value(name, params[name])
+    reverse_radio.set_active(1 if params.get('DRAW_REVERSE') else 0)
+    color_filter_radio.set_active(
+        filter_value_to_index.get(params.get('COLOR_FILTER', 'none').lower(), 0)
+    )
+    dpi = fig_plot.get_dpi()
+    size_in = params.get('FIG_SIZE_PX', default_params['FIG_SIZE_PX']) / dpi
+    fig_plot.set_size_inches(size_in, size_in, forward=True)
+    suppress_callbacks = False
+    update_plot(params)
+
+
+def on_changed(name: str, val: float):
+    update_from_slider(name, val)
+
+# Connect all sliders
+for name, slider in sliders.items():
+    slider.on_changed(on_changed)
+
+def on_submit(name: str, text: str):
+    update_from_textbox(name, text)
+
+# Connect all textboxes
+for name, textbox in text_boxes.items():
+    textbox.on_submit(on_submit) # type: ignore
+
+# Connect colormap radio buttons
+# colormap_radio.on_clicked(update_colormap)
+reverse_radio.on_clicked(update_direction)
+color_filter_radio.on_clicked(update_color_filter)
+
+# ============================================================================
+# PARAMS FILE WATCHER
+# ============================================================================
+
+def watch_params_file():
+    """Background watcher to enqueue reloads when the JSON file changes."""
+    last_mtime = os.path.getmtime(PARAMS_FILE) if os.path.exists(PARAMS_FILE) else None
+    while not params_watcher_stop.is_set():
+        time.sleep(WATCH_INTERVAL_SEC)
+        if not plt.fignum_exists(fig_plot.number):
+            params_watcher_stop.set()
+            break
+        try:
+            current_mtime = os.path.getmtime(PARAMS_FILE)
+        except FileNotFoundError:
+            current_mtime = None
+        if current_mtime is None:
+            last_mtime = None
+            continue
+        if last_mtime is None or current_mtime > last_mtime:
+            new_params = load_parameters(PARAMS_FILE)
+            params_reload_queue.put(new_params)
+            last_mtime = current_mtime
+
+def start_params_watcher():
+    """Start the daemon watcher thread."""
+    watcher_thread = threading.Thread(target=watch_params_file, name="ParamsWatcher", daemon=True)
+    watcher_thread.start()
+    return watcher_thread
+
+def poll_params_queue(_event=None):
+    """Poll queued parameter updates and apply them on the main thread."""
+    # Drain queue to keep latest change only
+    latest_params = None
+    try:
+        while True:
+            latest_params = params_reload_queue.get_nowait()
+    except queue.Empty:
+        pass
+    if latest_params is not None:
+        apply_params_to_ui(latest_params)
+    return True  # Keep timer alive
+
+def handle_close(_event):
+    """Signal the watcher thread to stop when windows close."""
+    params_watcher_stop.set()
+
+# Register close handlers so watcher exits cleanly
+fig_plot.canvas.mpl_connect('close_event', handle_close)
+fig_controls.canvas.mpl_connect('close_event', handle_close)
+
+# ============================================================================
+# COLOR HELPER FUNCTIONS
+# ============================================================================
+
+try:
+    # Start watcher and timer-based poller (UI updates stay on main thread)
+    start_params_watcher()
+    poll_timer = fig_plot.canvas.new_timer(interval=WATCH_INTERVAL_MS)
+    poll_timer.add_callback(poll_params_queue)
+    poll_timer.start()
+    # Show controls window first, then the main figure
+    fig_controls.show()
+    fig_plot.show()
+    plt.show()
+except KeyboardInterrupt:
+    print("Keyboard interrupt. Exiting...")
+    plt.close('all')
