@@ -7,11 +7,15 @@
     0.9
   ],
   "N_SAMPLES": 9000.0,
+  "SAMPLE_MULTIPLIER": 2.0,
+  "CLIP_START": 0.0,
+  "CLIP_END": 0.90,
   "ROTATION_ANGLE": -90.0,
   "COLORMAP": "hot",
   "COLOR_FILTER": "none",
   "DRAW_REVERSE": false,
   "CRAYONS": {
+    "light_blue": "#51aeff",
     "blue": "#0686eb",
     "dark_blue": "#015b91",
     "dark_blue2": "#003253",
@@ -19,7 +23,6 @@
     "dark_purple": "#1f153f",
     "green": "#00bb58",
     "dark_green": "#007100",
-    "light_blue": "#10b0c9",
     "orange": "#ec9003"
   },
   "Z_ORDER_SEGMENTS": [
@@ -50,11 +53,19 @@
       "color": "CRAYONS.blue"
     },
     {
+      "position": 0.03,
+      "color": "CRAYONS.light_blue"
+    },
+    {
+      "position": 0.12,
+      "color": "CRAYONS.green"
+    },    
+    {
       "position": 0.2,
       "color": "CRAYONS.green"
     },
     {
-      "position": 0.45,
+      "position": 0.38,
       "color": "CRAYONS.dark_blue2"
     },
     {
@@ -66,11 +77,11 @@
       "color": "CRAYONS.dark_blue2"
     },
     {
-      "position": 0.7,
+      "position": 0.74,
       "color": "CRAYONS.dark_blue"
     },
     {
-      "position": 1.0,
+      "position": 0.9,
       "color": "CRAYONS.blue"
     }
   ],

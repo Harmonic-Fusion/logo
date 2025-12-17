@@ -25,6 +25,9 @@ default_params = {
     'DELTA': np.pi / 4,
     'CYCLES': [0.0, 1.1],
     'N_SAMPLES': 6000,
+    'SAMPLE_MULTIPLIER': 2.0,
+    'CLIP_START': 0.0,
+    'CLIP_END': 1.0,
     'ROTATION_ANGLE': -90,
     'COLORMAP': 'winter',
     'COLOR_FILTER': 'none',  # Post-processing filter for colors
@@ -399,13 +402,16 @@ def update_plot(params, wave_position=None):
     ax.clear()
     ax.set_facecolor(BG_COLOR)
     
-    # Generate time array
+    # Generate time array - increase samples for smoother curves
     cycles_value = params.get('CYCLES', default_params['CYCLES'])
     if isinstance(cycles_value, (list, tuple)) and len(cycles_value) >= 2:
         start_cycle, end_cycle = cycles_value[0], cycles_value[1]
     else:
         start_cycle, end_cycle = 0.0, float(cycles_value)
-    t = np.linspace(start_cycle * 2*np.pi, end_cycle * 2*np.pi, int(params['N_SAMPLES']))
+    # Increase sample count for smoother curves
+    sample_multiplier = params.get('SAMPLE_MULTIPLIER', default_params['SAMPLE_MULTIPLIER'])
+    n_samples = int(params['N_SAMPLES'] * sample_multiplier)
+    t = np.linspace(start_cycle * 2*np.pi, end_cycle * 2*np.pi, n_samples)
     if params.get('DRAW_REVERSE'):
         t = t[::-1]
     
@@ -426,6 +432,25 @@ def update_plot(params, wave_position=None):
     pts = np.column_stack([x, y])
     segs = np.stack([pts[:-1], pts[1:]], axis=1)
     
+    # Compute cumulative arc length along the curve for position-based clipping
+    dx = np.diff(x)
+    dy = np.diff(y)
+    segment_lengths = np.sqrt(dx**2 + dy**2)
+    cumulative_length = np.concatenate([[0], np.cumsum(segment_lengths)])
+    # Normalize cumulative length to [0, 1]
+    if cumulative_length[-1] > 0:
+        normalized_position = cumulative_length / cumulative_length[-1]
+    else:
+        normalized_position = np.linspace(0, 1, len(cumulative_length))
+    
+    # Clip segments to normalized position [CLIP_START, CLIP_END]
+    # Use segment midpoint position for filtering
+    segment_positions = (normalized_position[:-1] + normalized_position[1:]) / 2
+    clip_start = params.get('CLIP_START', default_params['CLIP_START'])
+    clip_end = params.get('CLIP_END', default_params['CLIP_END'])
+    clip_mask = (segment_positions >= clip_start) & (segment_positions <= clip_end)
+    segs = segs[clip_mask]
+    
     # Get colormap (custom or built-in)
     if params.get('CUSTOM_COLORS') and len(params.get('CUSTOM_COLORS', [])) >= 2:
         cmap = create_custom_colormap(
@@ -439,8 +464,8 @@ def update_plot(params, wave_position=None):
     # Apply optional post-processing color filter
     cmap = apply_color_filter_to_cmap(cmap, params.get('COLOR_FILTER', 'none'))
     
-    # Color progression (by time) - normalized to [0, 1]
-    c = np.linspace(0, 1, len(t) - 1)
+    # Color progression (by normalized position) - clipped to [0, 1]
+    c = segment_positions[clip_mask]
     
     # Apply wave brightness effect if wave_position is provided
     wave_brightness_mult = None
@@ -449,9 +474,8 @@ def update_plot(params, wave_position=None):
         wave_brightness = params.get('WAVE_BRIGHTNESS', default_params['WAVE_BRIGHTNESS'])
         
         # Calculate distance from each segment to wave position
-        # Use normalized position along curve [0, 1]
-        segment_positions = np.linspace(0, 1, len(c))
-        distances = np.abs(segment_positions - wave_position)
+        # Use normalized position along curve [0, 1] (already computed as c)
+        distances = np.abs(c - wave_position)
         
         # Handle wraparound for cyclical curves
         distances = np.minimum(distances, 1.0 - distances)
@@ -464,7 +488,7 @@ def update_plot(params, wave_position=None):
     
     color_norm = Normalize(vmin=0.0, vmax=1.0)
     
-    # Stroke weight calculation
+    # Stroke weight calculation (apply clip mask)
     w_base = (params['WEIGHT_BASE_OFFSET'] + 
               params['WEIGHT_AMPLITUDE'] * np.sin(params['WEIGHT_SIN_FREQ'] * t[:-1] + params['WEIGHT_SIN_PHASE']) * 
               np.cos(params['WEIGHT_COS_FREQ'] * t[:-1] + params['WEIGHT_COS_PHASE']))
@@ -474,9 +498,11 @@ def update_plot(params, wave_position=None):
     w_raw = w_base * (params['WEIGHT_X_BLEND_MIN'] + 
                       (params['WEIGHT_X_BLEND_MAX'] - params['WEIGHT_X_BLEND_MIN']) * x_weight)
     w_norm = (w_raw - w_raw.min()) / (w_raw.max() - w_raw.min())
-    linewidths = (params['MIN_LINEWIDTH'] + 
-                  (w_norm**params['LINEWIDTH_EXPONENT']) * 
-                  (params['MAX_LINEWIDTH'] - params['MIN_LINEWIDTH']))
+    linewidths_all = (params['MIN_LINEWIDTH'] + 
+                      (w_norm**params['LINEWIDTH_EXPONENT']) * 
+                      (params['MAX_LINEWIDTH'] - params['MIN_LINEWIDTH']))
+    # Apply clip mask to linewidths
+    linewidths = linewidths_all[clip_mask]
     
     # Optional per-segment z-order layering
     z_orders = build_segment_zorders(len(segs), params.get('Z_ORDER_SEGMENTS'))
@@ -648,13 +674,16 @@ def _generate_plot_on_axis(target_ax, params, wave_position=None):
     target_ax.clear()
     target_ax.set_facecolor(BG_COLOR)
     
-    # Generate time array
+    # Generate time array - increase samples for smoother curves
     cycles_value = params.get('CYCLES', default_params['CYCLES'])
     if isinstance(cycles_value, (list, tuple)) and len(cycles_value) >= 2:
         start_cycle, end_cycle = cycles_value[0], cycles_value[1]
     else:
         start_cycle, end_cycle = 0.0, float(cycles_value)
-    t = np.linspace(start_cycle * 2*np.pi, end_cycle * 2*np.pi, int(params['N_SAMPLES']))
+    # Increase sample count for smoother curves
+    sample_multiplier = params.get('SAMPLE_MULTIPLIER', default_params['SAMPLE_MULTIPLIER'])
+    n_samples = int(params['N_SAMPLES'] * sample_multiplier)
+    t = np.linspace(start_cycle * 2*np.pi, end_cycle * 2*np.pi, n_samples)
     if params.get('DRAW_REVERSE'):
         t = t[::-1]
     
@@ -675,6 +704,25 @@ def _generate_plot_on_axis(target_ax, params, wave_position=None):
     pts = np.column_stack([x, y])
     segs = np.stack([pts[:-1], pts[1:]], axis=1)
     
+    # Compute cumulative arc length along the curve for position-based clipping
+    dx = np.diff(x)
+    dy = np.diff(y)
+    segment_lengths = np.sqrt(dx**2 + dy**2)
+    cumulative_length = np.concatenate([[0], np.cumsum(segment_lengths)])
+    # Normalize cumulative length to [0, 1]
+    if cumulative_length[-1] > 0:
+        normalized_position = cumulative_length / cumulative_length[-1]
+    else:
+        normalized_position = np.linspace(0, 1, len(cumulative_length))
+    
+    # Clip segments to normalized position [CLIP_START, CLIP_END]
+    # Use segment midpoint position for filtering
+    segment_positions = (normalized_position[:-1] + normalized_position[1:]) / 2
+    clip_start = params.get('CLIP_START', default_params['CLIP_START'])
+    clip_end = params.get('CLIP_END', default_params['CLIP_END'])
+    clip_mask = (segment_positions >= clip_start) & (segment_positions <= clip_end)
+    segs = segs[clip_mask]
+    
     # Get colormap
     if params.get('CUSTOM_COLORS') and len(params.get('CUSTOM_COLORS', [])) >= 2:
         cmap = create_custom_colormap(
@@ -687,23 +735,23 @@ def _generate_plot_on_axis(target_ax, params, wave_position=None):
     
     cmap = apply_color_filter_to_cmap(cmap, params.get('COLOR_FILTER', 'none'))
     
-    # Color progression
-    c = np.linspace(0, 1, len(t) - 1)
+    # Color progression (by normalized position) - clipped to [0, 1]
+    c = segment_positions[clip_mask]
     
     # Wave brightness effect
     wave_brightness_mult = None
     if wave_position is not None:
         wave_width = params.get('WAVE_WIDTH', default_params['WAVE_WIDTH'])
         wave_brightness = params.get('WAVE_BRIGHTNESS', default_params['WAVE_BRIGHTNESS'])
-        segment_positions = np.linspace(0, 1, len(c))
-        distances = np.abs(segment_positions - wave_position)
+        # Use normalized position along curve [0, 1] (already computed as c)
+        distances = np.abs(c - wave_position)
         distances = np.minimum(distances, 1.0 - distances)
         normalized_dist = distances / wave_width
         wave_brightness_mult = 1.0 + (wave_brightness - 1.0) * np.exp(-0.5 * (normalized_dist / 0.3) ** 2)
     
     color_norm = Normalize(vmin=0.0, vmax=1.0)
     
-    # Stroke weight calculation
+    # Stroke weight calculation (apply clip mask)
     w_base = (params['WEIGHT_BASE_OFFSET'] + 
               params['WEIGHT_AMPLITUDE'] * np.sin(params['WEIGHT_SIN_FREQ'] * t[:-1] + params['WEIGHT_SIN_PHASE']) * 
               np.cos(params['WEIGHT_COS_FREQ'] * t[:-1] + params['WEIGHT_COS_PHASE']))
@@ -711,9 +759,11 @@ def _generate_plot_on_axis(target_ax, params, wave_position=None):
     w_raw = w_base * (params['WEIGHT_X_BLEND_MIN'] + 
                       (params['WEIGHT_X_BLEND_MAX'] - params['WEIGHT_X_BLEND_MIN']) * x_weight)
     w_norm = (w_raw - w_raw.min()) / (w_raw.max() - w_raw.min())
-    linewidths = (params['MIN_LINEWIDTH'] + 
-                  (w_norm**params['LINEWIDTH_EXPONENT']) * 
-                  (params['MAX_LINEWIDTH'] - params['MIN_LINEWIDTH']))
+    linewidths_all = (params['MIN_LINEWIDTH'] + 
+                      (w_norm**params['LINEWIDTH_EXPONENT']) * 
+                      (params['MAX_LINEWIDTH'] - params['MIN_LINEWIDTH']))
+    # Apply clip mask to linewidths
+    linewidths = linewidths_all[clip_mask]
     
     # Z-order handling
     z_orders = build_segment_zorders(len(segs), params.get('Z_ORDER_SEGMENTS'))
