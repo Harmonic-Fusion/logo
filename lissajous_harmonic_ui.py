@@ -13,7 +13,7 @@ import threading
 import time
 import io
 from PIL import Image
-import imageio
+import imageio # type: ignore
 
 # ============================================================================
 # DEFAULT PARAMETERS
@@ -810,34 +810,31 @@ update_plot(params)
 # CONTROL WINDOW
 # ============================================================================
 
-# Create separate control window (larger, wider for two columns)
-fig_controls = plt.figure("Controls", figsize=(18, 14))
+# Create separate control window (taller for single column)
+fig_controls = plt.figure("Controls", figsize=(10, 20))
 control_panel = fig_controls.add_subplot(111)
 control_panel.axis('off')
 
 # Radio for drawing direction (left margin)
-reverse_ax = plt.axes((0.02, 0.85, 0.12, 0.08), figure=fig_controls)
+reverse_ax = plt.axes((0.05, 0.95, 0.15, 0.03), figure=fig_controls)
 reverse_radio = RadioButtons(reverse_ax, ('Forward', 'Reverse'))
 reverse_radio.set_active(1 if params.get('DRAW_REVERSE') else 0)
 
 # Radio for color filters (accessibility tools)
-color_filter_ax = plt.axes((0.02, 0.60, 0.15, 0.20), figure=fig_controls)
+color_filter_ax = plt.axes((0.05, 0.90, 0.18, 0.04), figure=fig_controls)
 color_filter_labels = [label for label, _ in color_filter_options]
 color_filter_radio = RadioButtons(color_filter_ax, color_filter_labels)
 color_filter_radio.set_active(filter_value_to_index.get(params.get('COLOR_FILTER', 'none').lower(), 0))
 
 # Slider and textbox parameters
-slider_width = 0.32
+slider_width = 0.35
 slider_height = 0.015
-textbox_width = 0.10
+textbox_width = 0.12
 textbox_height = 0.02
-slider_spacing = 0.03
-# Two column layout
-column_width = 0.45  # Width of each column
-column_gap = 0.05    # Gap between columns
-left_col_start = 0.20   # Left column start position
-right_col_start = 0.50  # Right column start position (left_col_start + column_width + column_gap)
-textbox_left_offset = slider_width + 0.02
+slider_spacing = 0.025
+left_margin = 0.25  # Moved right to make room for labels
+slider_left = left_margin
+textbox_left = left_margin + slider_width + 0.02
 top_start = 0.98
 
 sliders = {}
@@ -855,29 +852,17 @@ def set_textbox_value(name, value):
     else:
         text_boxes[name].set_val(f"{value:.3f}")
 
-def create_slider_and_textbox(name, label, valmin, valmax, valinit, row, column=0, fmt='%.2f', textbox_fmt='%.3f'):
-    """Helper to create both a slider and textbox for a parameter.
-    
-    Args:
-        column: 0 for left column, 1 for right column
-    """
+def create_slider_and_textbox(name, label, valmin, valmax, valinit, row, fmt='%.2f', textbox_fmt='%.3f'):
+    """Helper to create both a slider and textbox for a parameter."""
     y_pos = top_start - row * slider_spacing
     
-    # Determine x position based on column
-    if column == 0:
-        slider_x = left_col_start
-    else:
-        slider_x = right_col_start
-    
-    textbox_x = slider_x + textbox_left_offset
-    
     # Create slider
-    ax_slider = plt.axes([slider_x, y_pos, slider_width, slider_height], figure=fig_controls)
+    ax_slider = plt.axes([slider_left, y_pos, slider_width, slider_height], figure=fig_controls)
     slider = Slider(ax_slider, label, valmin, valmax, valinit=valinit, valfmt=fmt)
     sliders[name] = slider
     
     # Create textbox
-    ax_textbox = plt.axes([textbox_x, y_pos, textbox_width, textbox_height], figure=fig_controls)
+    ax_textbox = plt.axes([textbox_left, y_pos, textbox_width, textbox_height], figure=fig_controls)
     # Format the initial value properly
     try:
         if textbox_fmt == '%.0f':
@@ -892,95 +877,88 @@ def create_slider_and_textbox(name, label, valmin, valmax, valinit, row, column=
     
     return slider, textbox
 
-# Track rows separately for left and right columns
-row_left = 0.0
-row_right = 0.0
-
-# ========== LEFT COLUMN ==========
+row = 0.0
 
 # Section: Lissajous Curve
-control_panel.text(left_col_start + column_width/2, top_start - row_left * slider_spacing, 'LISSAJOUS CURVE', 
+control_panel.text(0.5, top_start - row * slider_spacing, 'LISSAJOUS CURVE', 
                    ha='center', fontsize=11, fontweight='bold', transform=control_panel.transAxes)
-row_left += 1.5
-create_slider_and_textbox('A', 'A (freq x)', 1, 10, params['A'], row_left, column=0, fmt='%.0f', textbox_fmt='%.1f')
-row_left += 1
-create_slider_and_textbox('B', 'B (freq y)', 1, 10, params['B'], row_left, column=0, fmt='%.0f', textbox_fmt='%.1f')
-row_left += 1
-create_slider_and_textbox('DELTA', 'Delta (phase)', 0, 2*np.pi, params['DELTA'], row_left, column=0, fmt='%.2f', textbox_fmt='%.4f')
-row_left += 1
-create_slider_and_textbox('CYCLES_START', 'Cycles start', -0.1, 1.1, params['CYCLES'][0], row_left, column=0, fmt='%.2f', textbox_fmt='%.3f')
-row_left += 1
-create_slider_and_textbox('CYCLES_END', 'Cycles end', -0.1, 1.1, params['CYCLES'][1], row_left, column=0, fmt='%.2f', textbox_fmt='%.3f')
-row_left += 1.5
+row += 1.5
+create_slider_and_textbox('A', 'A (freq x)', 1, 10, params['A'], row, '%.0f', '%.1f')
+row += 1
+create_slider_and_textbox('B', 'B (freq y)', 1, 10, params['B'], row, '%.0f', '%.1f')
+row += 1
+create_slider_and_textbox('DELTA', 'Delta (phase)', 0, 2*np.pi, params['DELTA'], row, '%.2f', '%.4f')
+row += 1
+create_slider_and_textbox('CYCLES_START', 'Cycles start', -0.1, 1.1, params['CYCLES'][0], row, '%.2f', '%.3f')
+row += 1
+create_slider_and_textbox('CYCLES_END', 'Cycles end', -0.1, 1.1, params['CYCLES'][1], row, '%.2f', '%.3f')
+row += 1.5
 
 # Section: Sampling & Rotation
-control_panel.text(left_col_start + column_width/2, top_start - row_left * slider_spacing, 'SAMPLING & ROTATION', 
+control_panel.text(0.5, top_start - row * slider_spacing, 'SAMPLING & ROTATION', 
                    ha='center', fontsize=11, fontweight='bold', transform=control_panel.transAxes)
-row_left += 1.5
-create_slider_and_textbox('N_SAMPLES', 'Samples', 1000, 10000, params['N_SAMPLES'], row_left, column=0, fmt='%.0f', textbox_fmt='%.0f')
-row_left += 1
-create_slider_and_textbox('ROTATION_ANGLE', 'Rotation (°)', -180, 180, params['ROTATION_ANGLE'], row_left, column=0, fmt='%.0f', textbox_fmt='%.1f')
-row_left += 1.5
+row += 1.5
+create_slider_and_textbox('N_SAMPLES', 'Samples', 1000, 10000, params['N_SAMPLES'], row, '%.0f', '%.0f')
+row += 1
+create_slider_and_textbox('ROTATION_ANGLE', 'Rotation (°)', -180, 180, params['ROTATION_ANGLE'], row, '%.0f', '%.1f')
+row += 1.5
 
 # Section: Line Width
-control_panel.text(left_col_start + column_width/2, top_start - row_left * slider_spacing, 'LINE WIDTH', 
+control_panel.text(0.5, top_start - row * slider_spacing, 'LINE WIDTH', 
                    ha='center', fontsize=11, fontweight='bold', transform=control_panel.transAxes)
-row_left += 1.5
-create_slider_and_textbox('MIN_LINEWIDTH', 'Min width', 1, 20, params['MIN_LINEWIDTH'], row_left, column=0, fmt='%.1f', textbox_fmt='%.2f')
-row_left += 1
-create_slider_and_textbox('MAX_LINEWIDTH', 'Max width', 10, 50, params['MAX_LINEWIDTH'], row_left, column=0, fmt='%.1f', textbox_fmt='%.2f')
-row_left += 1
-create_slider_and_textbox('LINEWIDTH_EXPONENT', 'Exponent', 1, 8, params['LINEWIDTH_EXPONENT'], row_left, column=0, fmt='%.1f', textbox_fmt='%.2f')
-row_left += 1.5
-
-# ========== RIGHT COLUMN ==========
+row += 1.5
+create_slider_and_textbox('MIN_LINEWIDTH', 'Min width', 1, 20, params['MIN_LINEWIDTH'], row, '%.1f', '%.2f')
+row += 1
+create_slider_and_textbox('MAX_LINEWIDTH', 'Max width', 10, 50, params['MAX_LINEWIDTH'], row, '%.1f', '%.2f')
+row += 1
+create_slider_and_textbox('LINEWIDTH_EXPONENT', 'Exponent', 1, 8, params['LINEWIDTH_EXPONENT'], row, '%.1f', '%.2f')
+row += 1.5
 
 # Section: Weight Parameters
-control_panel.text(right_col_start + column_width/2, top_start - row_right * slider_spacing, 'WEIGHT PARAMETERS', 
+control_panel.text(0.5, top_start - row * slider_spacing, 'WEIGHT PARAMETERS', 
                    ha='center', fontsize=11, fontweight='bold', transform=control_panel.transAxes)
-row_right += 1.5
-create_slider_and_textbox('WEIGHT_BASE_OFFSET', 'Base offset', 0, 1, params['WEIGHT_BASE_OFFSET'], row_right, column=1)
-row_right += 1
-create_slider_and_textbox('WEIGHT_AMPLITUDE', 'Amplitude', 0, 1, params['WEIGHT_AMPLITUDE'], row_right, column=1)
-row_right += 1
-create_slider_and_textbox('WEIGHT_SIN_FREQ', 'Sin frequency', 0, 10, params['WEIGHT_SIN_FREQ'], row_right, column=1, fmt='%.1f', textbox_fmt='%.2f')
-row_right += 1
-create_slider_and_textbox('WEIGHT_SIN_PHASE', 'Sin phase', -np.pi, np.pi, params['WEIGHT_SIN_PHASE'], row_right, column=1)
-row_right += 1
-create_slider_and_textbox('WEIGHT_COS_FREQ', 'Cos frequency', 0, 10, params['WEIGHT_COS_FREQ'], row_right, column=1, fmt='%.1f', textbox_fmt='%.2f')
-row_right += 1
-create_slider_and_textbox('WEIGHT_COS_PHASE', 'Cos phase', -np.pi, np.pi, params['WEIGHT_COS_PHASE'], row_right, column=1)
-row_right += 1
-create_slider_and_textbox('WEIGHT_X_BLEND_MIN', 'X blend min', 0, 1, params['WEIGHT_X_BLEND_MIN'], row_right, column=1)
-row_right += 1
-create_slider_and_textbox('WEIGHT_X_BLEND_MAX', 'X blend max', 0, 1, params['WEIGHT_X_BLEND_MAX'], row_right, column=1)
-row_right += 1.5
+row += 1.5
+create_slider_and_textbox('WEIGHT_BASE_OFFSET', 'Base offset', 0, 1, params['WEIGHT_BASE_OFFSET'], row)
+row += 1
+create_slider_and_textbox('WEIGHT_AMPLITUDE', 'Amplitude', 0, 1, params['WEIGHT_AMPLITUDE'], row)
+row += 1
+create_slider_and_textbox('WEIGHT_SIN_FREQ', 'Sin frequency', 0, 10, params['WEIGHT_SIN_FREQ'], row, '%.1f', '%.2f')
+row += 1
+create_slider_and_textbox('WEIGHT_SIN_PHASE', 'Sin phase', -np.pi, np.pi, params['WEIGHT_SIN_PHASE'], row)
+row += 1
+create_slider_and_textbox('WEIGHT_COS_FREQ', 'Cos frequency', 0, 10, params['WEIGHT_COS_FREQ'], row, '%.1f', '%.2f')
+row += 1
+create_slider_and_textbox('WEIGHT_COS_PHASE', 'Cos phase', -np.pi, np.pi, params['WEIGHT_COS_PHASE'], row)
+row += 1
+create_slider_and_textbox('WEIGHT_X_BLEND_MIN', 'X blend min', 0, 1, params['WEIGHT_X_BLEND_MIN'], row)
+row += 1
+create_slider_and_textbox('WEIGHT_X_BLEND_MAX', 'X blend max', 0, 1, params['WEIGHT_X_BLEND_MAX'], row)
+row += 1.5
 
 # Section: Display
-control_panel.text(right_col_start + column_width/2, top_start - row_right * slider_spacing, 'DISPLAY', 
+control_panel.text(0.5, top_start - row * slider_spacing, 'DISPLAY', 
                    ha='center', fontsize=11, fontweight='bold', transform=control_panel.transAxes)
-row_right += 1.5
-create_slider_and_textbox('AXIS_LIMIT', 'Axis limit', 0.5, 2.0, params['AXIS_LIMIT'], row_right, column=1)
-row_right += 1
-create_slider_and_textbox('FIG_SIZE_PX', 'Size (px)', 200, 2000, params['FIG_SIZE_PX'], row_right, column=1, fmt='%.0f', textbox_fmt='%.0f')
-row_right += 1.5
+row += 1.5
+create_slider_and_textbox('AXIS_LIMIT', 'Axis limit', 0.5, 2.0, params['AXIS_LIMIT'], row)
+row += 1
+create_slider_and_textbox('FIG_SIZE_PX', 'Size (px)', 200, 2000, params['FIG_SIZE_PX'], row, '%.0f', '%.0f')
+row += 1.5
 
 # Section: Animation
-control_panel.text(right_col_start + column_width/2, top_start - row_right * slider_spacing, 'ANIMATION', 
+control_panel.text(0.5, top_start - row * slider_spacing, 'ANIMATION', 
                    ha='center', fontsize=11, fontweight='bold', transform=control_panel.transAxes)
-row_right += 1.5
-create_slider_and_textbox('ANIMATION_SPEED', 'Speed', 0.1, 5.0, params.get('ANIMATION_SPEED', default_params['ANIMATION_SPEED']), row_right, column=1, fmt='%.2f', textbox_fmt='%.2f')
-row_right += 1
-create_slider_and_textbox('ANIMATION_FRAMES', 'Frames', 10, 200, params.get('ANIMATION_FRAMES', default_params['ANIMATION_FRAMES']), row_right, column=1, fmt='%.0f', textbox_fmt='%.0f')
-row_right += 1
-create_slider_and_textbox('WAVE_WIDTH', 'Wave width', 0.05, 0.5, params.get('WAVE_WIDTH', default_params['WAVE_WIDTH']), row_right, column=1, fmt='%.2f', textbox_fmt='%.3f')
-row_right += 1
-create_slider_and_textbox('WAVE_BRIGHTNESS', 'Wave brightness', 1.0, 3.0, params.get('WAVE_BRIGHTNESS', default_params['WAVE_BRIGHTNESS']), row_right, column=1, fmt='%.2f', textbox_fmt='%.2f')
-row_right += 1.5
+row += 1.5
+create_slider_and_textbox('ANIMATION_SPEED', 'Speed', 0.1, 5.0, params.get('ANIMATION_SPEED', default_params['ANIMATION_SPEED']), row, '%.2f', '%.2f')
+row += 1
+create_slider_and_textbox('ANIMATION_FRAMES', 'Frames', 10, 200, params.get('ANIMATION_FRAMES', default_params['ANIMATION_FRAMES']), row, '%.0f', '%.0f')
+row += 1
+create_slider_and_textbox('WAVE_WIDTH', 'Wave width', 0.05, 0.5, params.get('WAVE_WIDTH', default_params['WAVE_WIDTH']), row, '%.2f', '%.3f')
+row += 1
+create_slider_and_textbox('WAVE_BRIGHTNESS', 'Wave brightness', 1.0, 3.0, params.get('WAVE_BRIGHTNESS', default_params['WAVE_BRIGHTNESS']), row, '%.2f', '%.2f')
+row += 1.5
 
-# Export GIF button (centered at bottom)
-max_row = max(row_left, row_right)
-export_button_ax = plt.axes((0.35, top_start - max_row * slider_spacing - 0.02, 0.3, 0.04), figure=fig_controls)
+# Export GIF button
+export_button_ax = plt.axes((0.25, top_start - row * slider_spacing - 0.02, 0.5, 0.04), figure=fig_controls)
 export_button = Button(export_button_ax, 'Export Animation to GIF', color='lightblue', hovercolor='lightcyan')
 
 # ============================================================================
@@ -1159,7 +1137,7 @@ def handle_close(_event):
 
 # Register close handlers so watcher exits cleanly
 fig_plot.canvas.mpl_connect('close_event', handle_close)
-fig_controls.canvas.mpl_connect('close_event', handle_close)
+# fig_controls.canvas.mpl_connect('close_event', handle_close)
 
 # ============================================================================
 # COLOR HELPER FUNCTIONS
@@ -1172,7 +1150,7 @@ try:
     poll_timer.add_callback(poll_params_queue)
     poll_timer.start()
     # Show controls window first, then the main figure
-    fig_controls.show()
+    # fig_controls.show()
     fig_plot.show()
     plt.show()
 except KeyboardInterrupt:
