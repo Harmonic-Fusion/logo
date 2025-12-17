@@ -492,17 +492,34 @@ def save_render_outputs(fig):
         fig.savefig(f"{base_path}.png", format='png', facecolor=fig.get_facecolor(), **save_kwargs)
         # Transparent PNG variant
         fig.savefig(f"{base_path}_transparent.png", format='png', transparent=True, **save_kwargs)
-        # Generate favicon.ico and multiple icon sizes from the transparent PNG
+        # Generate favicon.ico and multiple icon sizes with dark background
         transparent_png = f"{base_path}_transparent.png"
         if os.path.exists(transparent_png):
             try:
                 with Image.open(transparent_png) as img:
                     img = img.convert("RGBA")
+                    # Convert BG_COLOR hex to RGB tuple for PIL
+                    bg_rgb = hex_to_rgb(BG_COLOR)
+                    bg_color_rgba = tuple(int(c * 255) for c in bg_rgb) + (255,)
+                    
                     for size in ICON_SIZES_PX:
                         icon_path = f"{base_path}_{size}.png"
-                        img.resize((size, size), resample=Image.LANCZOS).save(icon_path, format='PNG')
+                        # Resize the transparent image
+                        resized = img.resize((size, size), resample=Image.LANCZOS)
+                        # Create a new image with dark background
+                        icon_with_bg = Image.new("RGBA", (size, size), bg_color_rgba)
+                        # Composite the resized image onto the dark background
+                        icon_with_bg.paste(resized, (0, 0), resized)
+                        icon_with_bg.save(icon_path, format='PNG')
+                    
+                    # Generate favicon with dark background
                     favicon_path = os.path.join(OUTPUT_DIR, "favicon.ico")
-                    img.save(favicon_path, format='ICO', sizes=[(s, s) for s in FAVICON_SIZES_PX])
+                    # Use the largest favicon size for the base image
+                    favicon_base_size = max(FAVICON_SIZES_PX)
+                    favicon_resized = img.resize((favicon_base_size, favicon_base_size), resample=Image.LANCZOS)
+                    favicon_with_bg = Image.new("RGBA", (favicon_base_size, favicon_base_size), bg_color_rgba)
+                    favicon_with_bg.paste(favicon_resized, (0, 0), favicon_resized)
+                    favicon_with_bg.save(favicon_path, format='ICO', sizes=[(s, s) for s in FAVICON_SIZES_PX])
             except Exception as icon_err:
                 print(f"Error generating icons: {icon_err}")
     except Exception as e:
