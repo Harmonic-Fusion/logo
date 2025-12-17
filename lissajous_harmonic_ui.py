@@ -1,14 +1,19 @@
 import numpy as np
+import matplotlib
 import matplotlib.pyplot as plt
+from matplotlib.figure import Figure
+from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.collections import LineCollection
-from matplotlib.widgets import Slider, TextBox, RadioButtons
+from matplotlib.widgets import Slider, TextBox, RadioButtons, Button
 from matplotlib.colors import LinearSegmentedColormap, Normalize
 import json
 import os
 import queue
 import threading
 import time
+import io
 from PIL import Image
+import imageio
 
 # ============================================================================
 # DEFAULT PARAMETERS
@@ -41,6 +46,11 @@ default_params = {
     'AXIS_LIMIT': 1.1,
     # Optional per-segment z-order definition (list of {'position': float, 'z': float})
     'Z_ORDER_SEGMENTS': None,
+    # Animation parameters
+    'ANIMATION_SPEED': 1.0,  # Speed multiplier (1.0 = normal speed)
+    'ANIMATION_FRAMES': 60,  # Number of frames in animation
+    'WAVE_WIDTH': 0.15,  # Width of the brightness wave (0-1, fraction of curve)
+    'WAVE_BRIGHTNESS': 1.5,  # Brightness multiplier at wave peak
 }
 
 # Available colormaps
@@ -378,8 +388,13 @@ def build_segment_zorders(num_segments, z_segments):
 # PLOT UPDATE FUNCTION
 # ============================================================================
 
-def update_plot(params):
-    """Generate and update the Lissajous curve plot with given parameters."""
+def update_plot(params, wave_position=None):
+    """Generate and update the Lissajous curve plot with given parameters.
+    
+    Args:
+        params: Parameter dictionary
+        wave_position: Optional position along curve [0, 1] for wave brightness effect
+    """
     # Clear the axis
     ax.clear()
     ax.set_facecolor(BG_COLOR)
@@ -426,6 +441,27 @@ def update_plot(params):
     
     # Color progression (by time) - normalized to [0, 1]
     c = np.linspace(0, 1, len(t) - 1)
+    
+    # Apply wave brightness effect if wave_position is provided
+    wave_brightness_mult = None
+    if wave_position is not None:
+        wave_width = params.get('WAVE_WIDTH', default_params['WAVE_WIDTH'])
+        wave_brightness = params.get('WAVE_BRIGHTNESS', default_params['WAVE_BRIGHTNESS'])
+        
+        # Calculate distance from each segment to wave position
+        # Use normalized position along curve [0, 1]
+        segment_positions = np.linspace(0, 1, len(c))
+        distances = np.abs(segment_positions - wave_position)
+        
+        # Handle wraparound for cyclical curves
+        distances = np.minimum(distances, 1.0 - distances)
+        
+        # Create Gaussian-like brightness curve
+        # Normalize distance by wave width
+        normalized_dist = distances / wave_width
+        # Gaussian falloff: exp(-0.5 * (x/sigma)^2), where sigma controls width
+        wave_brightness_mult = 1.0 + (wave_brightness - 1.0) * np.exp(-0.5 * (normalized_dist / 0.3) ** 2)
+    
     color_norm = Normalize(vmin=0.0, vmax=1.0)
     
     # Stroke weight calculation
@@ -444,33 +480,67 @@ def update_plot(params):
     
     # Optional per-segment z-order layering
     z_orders = build_segment_zorders(len(segs), params.get('Z_ORDER_SEGMENTS'))
-    if z_orders is None:
-        lc = LineCollection(
-            segs,
-            cmap=cmap,
-            norm=color_norm,
-            array=c,
-            linewidths=linewidths,
-            capstyle="round",
-        )
-        ax.add_collection(lc)
-    else:
-        # Draw groups by z-order (ascending) to control stacking
-        unique_z = np.unique(z_orders)
-        for z_val in unique_z:
-            mask = z_orders == z_val
-            if not np.any(mask):
-                continue
+    
+    # If wave brightness is applied, we need to use colors directly instead of colormap
+    if wave_brightness_mult is not None:
+        # Get base colors from colormap
+        base_colors = cmap(c)
+        # Apply brightness modulation
+        brightened_colors = base_colors.copy()
+        brightened_colors[:, :3] = np.clip(base_colors[:, :3] * wave_brightness_mult[:, np.newaxis], 0, 1)
+        
+        if z_orders is None:
             lc = LineCollection(
-                segs[mask],
-                cmap=cmap,
-                norm=color_norm,
-                array=c[mask],
-                linewidths=linewidths[mask],
+                segs,
+                colors=brightened_colors,
+                linewidths=linewidths,
                 capstyle="round",
             )
-            lc.set_zorder(z_val)
             ax.add_collection(lc)
+        else:
+            # Draw groups by z-order (ascending) to control stacking
+            unique_z = np.unique(z_orders)
+            for z_val in unique_z:
+                mask = z_orders == z_val
+                if not np.any(mask):
+                    continue
+                lc = LineCollection(
+                    segs[mask],
+                    colors=brightened_colors[mask],
+                    linewidths=linewidths[mask],
+                    capstyle="round",
+                )
+                lc.set_zorder(z_val)
+                ax.add_collection(lc)
+    else:
+        # Standard colormap-based rendering
+        if z_orders is None:
+            lc = LineCollection(
+                segs,
+                cmap=cmap,
+                norm=color_norm,
+                array=c,
+                linewidths=linewidths,
+                capstyle="round",
+            )
+            ax.add_collection(lc)
+        else:
+            # Draw groups by z-order (ascending) to control stacking
+            unique_z = np.unique(z_orders)
+            for z_val in unique_z:
+                mask = z_orders == z_val
+                if not np.any(mask):
+                    continue
+                lc = LineCollection(
+                    segs[mask],
+                    cmap=cmap,
+                    norm=color_norm,
+                    array=c[mask],
+                    linewidths=linewidths[mask],
+                    capstyle="round",
+                )
+                lc.set_zorder(z_val)
+                ax.add_collection(lc)
     ax.set_aspect("equal", adjustable="box")
     ax.set_xlim(-params['AXIS_LIMIT'], params['AXIS_LIMIT'])
     ax.set_ylim(-params['AXIS_LIMIT'], params['AXIS_LIMIT'])
@@ -526,6 +596,196 @@ def save_render_outputs(fig):
         print(f"Error saving render outputs: {e}")
 
 # ============================================================================
+# ANIMATION FUNCTIONS
+# ============================================================================
+
+def generate_animation_frame(params, frame_num, total_frames):
+    """Generate a single animation frame with wave brightness effect.
+    
+    Args:
+        params: Parameter dictionary
+        frame_num: Current frame number (0 to total_frames-1)
+        total_frames: Total number of frames
+    
+    Returns:
+        numpy array of the frame image (RGBA)
+    """
+    # Calculate wave position along curve [0, 1]
+    wave_position = frame_num / total_frames
+    
+    # Create a temporary figure with non-interactive backend to avoid GUI conflicts
+    dpi = fig_plot.get_dpi()
+    fig_size_px = params.get('FIG_SIZE_PX', default_params['FIG_SIZE_PX'])
+    temp_fig = Figure(figsize=(fig_size_px / dpi, fig_size_px / dpi), dpi=dpi)
+    temp_fig.patch.set_facecolor(BG_COLOR)
+    # Attach non-interactive canvas (won't create GUI windows)
+    canvas = FigureCanvasAgg(temp_fig)
+    temp_ax = temp_fig.add_subplot(111)
+    temp_ax.set_facecolor(BG_COLOR)
+    
+    # Generate the plot with wave effect
+    _generate_plot_on_axis(temp_ax, params, wave_position)
+    
+    # Convert figure to numpy array using BytesIO buffer
+    canvas.draw()
+    buf = io.BytesIO()
+    temp_fig.savefig(buf, format='png', bbox_inches='tight', pad_inches=0, 
+                     facecolor=BG_COLOR, dpi=dpi)
+    buf.seek(0)
+    
+    # Load image from buffer using PIL
+    img = Image.open(buf)
+    img = img.convert('RGBA')
+    frame = np.array(img)
+    
+    # Clean up
+    buf.close()
+    # No need to close - non-interactive figure doesn't create windows
+    return frame
+
+def _generate_plot_on_axis(target_ax, params, wave_position=None):
+    """Generate plot on a given axis (helper for animation)."""
+    target_ax.clear()
+    target_ax.set_facecolor(BG_COLOR)
+    
+    # Generate time array
+    cycles_value = params.get('CYCLES', default_params['CYCLES'])
+    if isinstance(cycles_value, (list, tuple)) and len(cycles_value) >= 2:
+        start_cycle, end_cycle = cycles_value[0], cycles_value[1]
+    else:
+        start_cycle, end_cycle = 0.0, float(cycles_value)
+    t = np.linspace(start_cycle * 2*np.pi, end_cycle * 2*np.pi, int(params['N_SAMPLES']))
+    if params.get('DRAW_REVERSE'):
+        t = t[::-1]
+    
+    # Generate Lissajous curve
+    x = np.sin(params['A'] * t + params['DELTA'])
+    y = np.sin(params['B'] * t)
+    
+    # Apply rotation
+    if params['ROTATION_ANGLE'] != 0:
+        angle_rad = np.deg2rad(params['ROTATION_ANGLE'])
+        cos_a = np.cos(angle_rad)
+        sin_a = np.sin(angle_rad)
+        x_rotated = x * cos_a - y * sin_a
+        y_rotated = x * sin_a + y * cos_a
+        x, y = x_rotated, y_rotated
+    
+    # Build line segments
+    pts = np.column_stack([x, y])
+    segs = np.stack([pts[:-1], pts[1:]], axis=1)
+    
+    # Get colormap
+    if params.get('CUSTOM_COLORS') and len(params.get('CUSTOM_COLORS', [])) >= 2:
+        cmap = create_custom_colormap(
+            params['CUSTOM_COLORS'],
+            params.get('CRAYONS', {}),
+            cyclical=True
+        )
+    else:
+        cmap = plt.get_cmap(params['COLORMAP'])
+    
+    cmap = apply_color_filter_to_cmap(cmap, params.get('COLOR_FILTER', 'none'))
+    
+    # Color progression
+    c = np.linspace(0, 1, len(t) - 1)
+    
+    # Wave brightness effect
+    wave_brightness_mult = None
+    if wave_position is not None:
+        wave_width = params.get('WAVE_WIDTH', default_params['WAVE_WIDTH'])
+        wave_brightness = params.get('WAVE_BRIGHTNESS', default_params['WAVE_BRIGHTNESS'])
+        segment_positions = np.linspace(0, 1, len(c))
+        distances = np.abs(segment_positions - wave_position)
+        distances = np.minimum(distances, 1.0 - distances)
+        normalized_dist = distances / wave_width
+        wave_brightness_mult = 1.0 + (wave_brightness - 1.0) * np.exp(-0.5 * (normalized_dist / 0.3) ** 2)
+    
+    color_norm = Normalize(vmin=0.0, vmax=1.0)
+    
+    # Stroke weight calculation
+    w_base = (params['WEIGHT_BASE_OFFSET'] + 
+              params['WEIGHT_AMPLITUDE'] * np.sin(params['WEIGHT_SIN_FREQ'] * t[:-1] + params['WEIGHT_SIN_PHASE']) * 
+              np.cos(params['WEIGHT_COS_FREQ'] * t[:-1] + params['WEIGHT_COS_PHASE']))
+    x_weight = (x[:-1] + 1) / 2
+    w_raw = w_base * (params['WEIGHT_X_BLEND_MIN'] + 
+                      (params['WEIGHT_X_BLEND_MAX'] - params['WEIGHT_X_BLEND_MIN']) * x_weight)
+    w_norm = (w_raw - w_raw.min()) / (w_raw.max() - w_raw.min())
+    linewidths = (params['MIN_LINEWIDTH'] + 
+                  (w_norm**params['LINEWIDTH_EXPONENT']) * 
+                  (params['MAX_LINEWIDTH'] - params['MIN_LINEWIDTH']))
+    
+    # Z-order handling
+    z_orders = build_segment_zorders(len(segs), params.get('Z_ORDER_SEGMENTS'))
+    
+    if wave_brightness_mult is not None:
+        base_colors = cmap(c)
+        brightened_colors = base_colors.copy()
+        brightened_colors[:, :3] = np.clip(base_colors[:, :3] * wave_brightness_mult[:, np.newaxis], 0, 1)
+        
+        if z_orders is None:
+            lc = LineCollection(segs, colors=brightened_colors, linewidths=linewidths, capstyle="round")
+            target_ax.add_collection(lc)
+        else:
+            unique_z = np.unique(z_orders)
+            for z_val in unique_z:
+                mask = z_orders == z_val
+                if not np.any(mask):
+                    continue
+                lc = LineCollection(segs[mask], colors=brightened_colors[mask], linewidths=linewidths[mask], capstyle="round")
+                lc.set_zorder(z_val)
+                target_ax.add_collection(lc)
+    else:
+        if z_orders is None:
+            lc = LineCollection(segs, cmap=cmap, norm=color_norm, array=c, linewidths=linewidths, capstyle="round")
+            target_ax.add_collection(lc)
+        else:
+            unique_z = np.unique(z_orders)
+            for z_val in unique_z:
+                mask = z_orders == z_val
+                if not np.any(mask):
+                    continue
+                lc = LineCollection(segs[mask], cmap=cmap, norm=color_norm, array=c[mask], linewidths=linewidths[mask], capstyle="round")
+                lc.set_zorder(z_val)
+                target_ax.add_collection(lc)
+    
+    target_ax.set_aspect("equal", adjustable="box")
+    target_ax.set_xlim(-params['AXIS_LIMIT'], params['AXIS_LIMIT'])
+    target_ax.set_ylim(-params['AXIS_LIMIT'], params['AXIS_LIMIT'])
+    target_ax.axis("off")
+
+def export_animation_to_gif(params):
+    """Export animation as GIF with wave brightness effect.
+    
+    Args:
+        params: Parameter dictionary with animation settings
+    """
+    frames_count = int(params.get('ANIMATION_FRAMES', default_params['ANIMATION_FRAMES']))
+    speed = params.get('ANIMATION_SPEED', default_params['ANIMATION_SPEED'])
+    
+    print(f"Generating {frames_count} frames for animation...")
+    
+    frames = []
+    for i in range(frames_count):
+        if i % 10 == 0:
+            print(f"  Frame {i+1}/{frames_count}...")
+        frame = generate_animation_frame(params, i, frames_count)
+        frames.append(frame)
+    
+    # Calculate duration per frame (in seconds)
+    # Speed of 1.0 means 1 cycle per second, so duration = 1.0 / frames
+    # Higher speed = shorter duration
+    duration = 1.0 / (frames_count * speed)
+    
+    # Save GIF
+    output_path = os.path.join(OUTPUT_DIR, f"{OUTPUT_BASENAME}_animation.gif")
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
+    
+    print(f"Exporting GIF to {output_path}...")
+    imageio.mimsave(output_path, frames, duration=duration, loop=0)
+    print(f"Animation exported successfully!")
+
+# ============================================================================
 # MAIN PLOT WINDOW
 # ============================================================================
 
@@ -550,31 +810,34 @@ update_plot(params)
 # CONTROL WINDOW
 # ============================================================================
 
-# Create separate control window
-fig_controls = plt.figure("Controls", figsize=(8, 12))
+# Create separate control window (larger, wider for two columns)
+fig_controls = plt.figure("Controls", figsize=(18, 14))
 control_panel = fig_controls.add_subplot(111)
 control_panel.axis('off')
 
 # Radio for drawing direction (left margin)
-reverse_ax = plt.axes((0.05, 0.78, 0.15, 0.1), figure=fig_controls)
+reverse_ax = plt.axes((0.02, 0.85, 0.12, 0.08), figure=fig_controls)
 reverse_radio = RadioButtons(reverse_ax, ('Forward', 'Reverse'))
 reverse_radio.set_active(1 if params.get('DRAW_REVERSE') else 0)
 
 # Radio for color filters (accessibility tools)
-color_filter_ax = plt.axes((0.05, 0.53, 0.18, 0.22), figure=fig_controls)
+color_filter_ax = plt.axes((0.02, 0.60, 0.15, 0.20), figure=fig_controls)
 color_filter_labels = [label for label, _ in color_filter_options]
 color_filter_radio = RadioButtons(color_filter_ax, color_filter_labels)
 color_filter_radio.set_active(filter_value_to_index.get(params.get('COLOR_FILTER', 'none').lower(), 0))
 
 # Slider and textbox parameters
-slider_width = 0.35
+slider_width = 0.32
 slider_height = 0.015
-textbox_width = 0.12
+textbox_width = 0.10
 textbox_height = 0.02
 slider_spacing = 0.03
-left_margin = 0.25  # Moved right to make room for labels
-slider_left = left_margin
-textbox_left = left_margin + slider_width + 0.02
+# Two column layout
+column_width = 0.45  # Width of each column
+column_gap = 0.05    # Gap between columns
+left_col_start = 0.20   # Left column start position
+right_col_start = 0.50  # Right column start position (left_col_start + column_width + column_gap)
+textbox_left_offset = slider_width + 0.02
 top_start = 0.98
 
 sliders = {}
@@ -592,17 +855,29 @@ def set_textbox_value(name, value):
     else:
         text_boxes[name].set_val(f"{value:.3f}")
 
-def create_slider_and_textbox(name, label, valmin, valmax, valinit, row, fmt='%.2f', textbox_fmt='%.3f'):
-    """Helper to create both a slider and textbox for a parameter."""
+def create_slider_and_textbox(name, label, valmin, valmax, valinit, row, column=0, fmt='%.2f', textbox_fmt='%.3f'):
+    """Helper to create both a slider and textbox for a parameter.
+    
+    Args:
+        column: 0 for left column, 1 for right column
+    """
     y_pos = top_start - row * slider_spacing
     
+    # Determine x position based on column
+    if column == 0:
+        slider_x = left_col_start
+    else:
+        slider_x = right_col_start
+    
+    textbox_x = slider_x + textbox_left_offset
+    
     # Create slider
-    ax_slider = plt.axes([slider_left, y_pos, slider_width, slider_height], figure=fig_controls)
+    ax_slider = plt.axes([slider_x, y_pos, slider_width, slider_height], figure=fig_controls)
     slider = Slider(ax_slider, label, valmin, valmax, valinit=valinit, valfmt=fmt)
     sliders[name] = slider
     
     # Create textbox
-    ax_textbox = plt.axes([textbox_left, y_pos, textbox_width, textbox_height], figure=fig_controls)
+    ax_textbox = plt.axes([textbox_x, y_pos, textbox_width, textbox_height], figure=fig_controls)
     # Format the initial value properly
     try:
         if textbox_fmt == '%.0f':
@@ -617,72 +892,96 @@ def create_slider_and_textbox(name, label, valmin, valmax, valinit, row, fmt='%.
     
     return slider, textbox
 
-row = 0.0
+# Track rows separately for left and right columns
+row_left = 0.0
+row_right = 0.0
+
+# ========== LEFT COLUMN ==========
 
 # Section: Lissajous Curve
-control_panel.text(0.5, top_start - row * slider_spacing, 'LISSAJOUS CURVE', 
+control_panel.text(left_col_start + column_width/2, top_start - row_left * slider_spacing, 'LISSAJOUS CURVE', 
                    ha='center', fontsize=11, fontweight='bold', transform=control_panel.transAxes)
-row += 1.5
-create_slider_and_textbox('A', 'A (freq x)', 1, 10, params['A'], row, '%.0f', '%.1f')
-row += 1
-create_slider_and_textbox('B', 'B (freq y)', 1, 10, params['B'], row, '%.0f', '%.1f')
-row += 1
-create_slider_and_textbox('DELTA', 'Delta (phase)', 0, 2*np.pi, params['DELTA'], row, '%.2f', '%.4f')
-row += 1
-create_slider_and_textbox('CYCLES_START', 'Cycles start', -0.1, 1.1, params['CYCLES'][0], row, '%.2f', '%.3f')
-row += 1
-create_slider_and_textbox('CYCLES_END', 'Cycles end', -0.1, 1.1, params['CYCLES'][1], row, '%.2f', '%.3f')
-row += 1.5
+row_left += 1.5
+create_slider_and_textbox('A', 'A (freq x)', 1, 10, params['A'], row_left, column=0, fmt='%.0f', textbox_fmt='%.1f')
+row_left += 1
+create_slider_and_textbox('B', 'B (freq y)', 1, 10, params['B'], row_left, column=0, fmt='%.0f', textbox_fmt='%.1f')
+row_left += 1
+create_slider_and_textbox('DELTA', 'Delta (phase)', 0, 2*np.pi, params['DELTA'], row_left, column=0, fmt='%.2f', textbox_fmt='%.4f')
+row_left += 1
+create_slider_and_textbox('CYCLES_START', 'Cycles start', -0.1, 1.1, params['CYCLES'][0], row_left, column=0, fmt='%.2f', textbox_fmt='%.3f')
+row_left += 1
+create_slider_and_textbox('CYCLES_END', 'Cycles end', -0.1, 1.1, params['CYCLES'][1], row_left, column=0, fmt='%.2f', textbox_fmt='%.3f')
+row_left += 1.5
 
 # Section: Sampling & Rotation
-control_panel.text(0.5, top_start - row * slider_spacing, 'SAMPLING & ROTATION', 
+control_panel.text(left_col_start + column_width/2, top_start - row_left * slider_spacing, 'SAMPLING & ROTATION', 
                    ha='center', fontsize=11, fontweight='bold', transform=control_panel.transAxes)
-row += 1.5
-create_slider_and_textbox('N_SAMPLES', 'Samples', 1000, 10000, params['N_SAMPLES'], row, '%.0f', '%.0f')
-row += 1
-create_slider_and_textbox('ROTATION_ANGLE', 'Rotation (°)', -180, 180, params['ROTATION_ANGLE'], row, '%.0f', '%.1f')
-row += 1.5
-
+row_left += 1.5
+create_slider_and_textbox('N_SAMPLES', 'Samples', 1000, 10000, params['N_SAMPLES'], row_left, column=0, fmt='%.0f', textbox_fmt='%.0f')
+row_left += 1
+create_slider_and_textbox('ROTATION_ANGLE', 'Rotation (°)', -180, 180, params['ROTATION_ANGLE'], row_left, column=0, fmt='%.0f', textbox_fmt='%.1f')
+row_left += 1.5
 
 # Section: Line Width
-control_panel.text(0.5, top_start - row * slider_spacing, 'LINE WIDTH', 
+control_panel.text(left_col_start + column_width/2, top_start - row_left * slider_spacing, 'LINE WIDTH', 
                    ha='center', fontsize=11, fontweight='bold', transform=control_panel.transAxes)
-row += 1.5
-create_slider_and_textbox('MIN_LINEWIDTH', 'Min width', 1, 20, params['MIN_LINEWIDTH'], row, '%.1f', '%.2f')
-row += 1
-create_slider_and_textbox('MAX_LINEWIDTH', 'Max width', 10, 50, params['MAX_LINEWIDTH'], row, '%.1f', '%.2f')
-row += 1
-create_slider_and_textbox('LINEWIDTH_EXPONENT', 'Exponent', 1, 8, params['LINEWIDTH_EXPONENT'], row, '%.1f', '%.2f')
-row += 1.5
+row_left += 1.5
+create_slider_and_textbox('MIN_LINEWIDTH', 'Min width', 1, 20, params['MIN_LINEWIDTH'], row_left, column=0, fmt='%.1f', textbox_fmt='%.2f')
+row_left += 1
+create_slider_and_textbox('MAX_LINEWIDTH', 'Max width', 10, 50, params['MAX_LINEWIDTH'], row_left, column=0, fmt='%.1f', textbox_fmt='%.2f')
+row_left += 1
+create_slider_and_textbox('LINEWIDTH_EXPONENT', 'Exponent', 1, 8, params['LINEWIDTH_EXPONENT'], row_left, column=0, fmt='%.1f', textbox_fmt='%.2f')
+row_left += 1.5
+
+# ========== RIGHT COLUMN ==========
 
 # Section: Weight Parameters
-control_panel.text(0.5, top_start - row * slider_spacing, 'WEIGHT PARAMETERS', 
+control_panel.text(right_col_start + column_width/2, top_start - row_right * slider_spacing, 'WEIGHT PARAMETERS', 
                    ha='center', fontsize=11, fontweight='bold', transform=control_panel.transAxes)
-row += 1.5
-create_slider_and_textbox('WEIGHT_BASE_OFFSET', 'Base offset', 0, 1, params['WEIGHT_BASE_OFFSET'], row)
-row += 1
-create_slider_and_textbox('WEIGHT_AMPLITUDE', 'Amplitude', 0, 1, params['WEIGHT_AMPLITUDE'], row)
-row += 1
-create_slider_and_textbox('WEIGHT_SIN_FREQ', 'Sin frequency', 0, 10, params['WEIGHT_SIN_FREQ'], row, '%.1f', '%.2f')
-row += 1
-create_slider_and_textbox('WEIGHT_SIN_PHASE', 'Sin phase', -np.pi, np.pi, params['WEIGHT_SIN_PHASE'], row)
-row += 1
-create_slider_and_textbox('WEIGHT_COS_FREQ', 'Cos frequency', 0, 10, params['WEIGHT_COS_FREQ'], row, '%.1f', '%.2f')
-row += 1
-create_slider_and_textbox('WEIGHT_COS_PHASE', 'Cos phase', -np.pi, np.pi, params['WEIGHT_COS_PHASE'], row)
-row += 1
-create_slider_and_textbox('WEIGHT_X_BLEND_MIN', 'X blend min', 0, 1, params['WEIGHT_X_BLEND_MIN'], row)
-row += 1
-create_slider_and_textbox('WEIGHT_X_BLEND_MAX', 'X blend max', 0, 1, params['WEIGHT_X_BLEND_MAX'], row)
-row += 1.5
+row_right += 1.5
+create_slider_and_textbox('WEIGHT_BASE_OFFSET', 'Base offset', 0, 1, params['WEIGHT_BASE_OFFSET'], row_right, column=1)
+row_right += 1
+create_slider_and_textbox('WEIGHT_AMPLITUDE', 'Amplitude', 0, 1, params['WEIGHT_AMPLITUDE'], row_right, column=1)
+row_right += 1
+create_slider_and_textbox('WEIGHT_SIN_FREQ', 'Sin frequency', 0, 10, params['WEIGHT_SIN_FREQ'], row_right, column=1, fmt='%.1f', textbox_fmt='%.2f')
+row_right += 1
+create_slider_and_textbox('WEIGHT_SIN_PHASE', 'Sin phase', -np.pi, np.pi, params['WEIGHT_SIN_PHASE'], row_right, column=1)
+row_right += 1
+create_slider_and_textbox('WEIGHT_COS_FREQ', 'Cos frequency', 0, 10, params['WEIGHT_COS_FREQ'], row_right, column=1, fmt='%.1f', textbox_fmt='%.2f')
+row_right += 1
+create_slider_and_textbox('WEIGHT_COS_PHASE', 'Cos phase', -np.pi, np.pi, params['WEIGHT_COS_PHASE'], row_right, column=1)
+row_right += 1
+create_slider_and_textbox('WEIGHT_X_BLEND_MIN', 'X blend min', 0, 1, params['WEIGHT_X_BLEND_MIN'], row_right, column=1)
+row_right += 1
+create_slider_and_textbox('WEIGHT_X_BLEND_MAX', 'X blend max', 0, 1, params['WEIGHT_X_BLEND_MAX'], row_right, column=1)
+row_right += 1.5
 
 # Section: Display
-control_panel.text(0.5, top_start - row * slider_spacing, 'DISPLAY', 
+control_panel.text(right_col_start + column_width/2, top_start - row_right * slider_spacing, 'DISPLAY', 
                    ha='center', fontsize=11, fontweight='bold', transform=control_panel.transAxes)
-row += 1.5
-create_slider_and_textbox('AXIS_LIMIT', 'Axis limit', 0.5, 2.0, params['AXIS_LIMIT'], row)
-row += 1
-create_slider_and_textbox('FIG_SIZE_PX', 'Size (px)', 200, 2000, params['FIG_SIZE_PX'], row, '%.0f', '%.0f')
+row_right += 1.5
+create_slider_and_textbox('AXIS_LIMIT', 'Axis limit', 0.5, 2.0, params['AXIS_LIMIT'], row_right, column=1)
+row_right += 1
+create_slider_and_textbox('FIG_SIZE_PX', 'Size (px)', 200, 2000, params['FIG_SIZE_PX'], row_right, column=1, fmt='%.0f', textbox_fmt='%.0f')
+row_right += 1.5
+
+# Section: Animation
+control_panel.text(right_col_start + column_width/2, top_start - row_right * slider_spacing, 'ANIMATION', 
+                   ha='center', fontsize=11, fontweight='bold', transform=control_panel.transAxes)
+row_right += 1.5
+create_slider_and_textbox('ANIMATION_SPEED', 'Speed', 0.1, 5.0, params.get('ANIMATION_SPEED', default_params['ANIMATION_SPEED']), row_right, column=1, fmt='%.2f', textbox_fmt='%.2f')
+row_right += 1
+create_slider_and_textbox('ANIMATION_FRAMES', 'Frames', 10, 200, params.get('ANIMATION_FRAMES', default_params['ANIMATION_FRAMES']), row_right, column=1, fmt='%.0f', textbox_fmt='%.0f')
+row_right += 1
+create_slider_and_textbox('WAVE_WIDTH', 'Wave width', 0.05, 0.5, params.get('WAVE_WIDTH', default_params['WAVE_WIDTH']), row_right, column=1, fmt='%.2f', textbox_fmt='%.3f')
+row_right += 1
+create_slider_and_textbox('WAVE_BRIGHTNESS', 'Wave brightness', 1.0, 3.0, params.get('WAVE_BRIGHTNESS', default_params['WAVE_BRIGHTNESS']), row_right, column=1, fmt='%.2f', textbox_fmt='%.2f')
+row_right += 1.5
+
+# Export GIF button (centered at bottom)
+max_row = max(row_left, row_right)
+export_button_ax = plt.axes((0.35, top_start - max_row * slider_spacing - 0.02, 0.3, 0.04), figure=fig_controls)
+export_button = Button(export_button_ax, 'Export Animation to GIF', color='lightblue', hovercolor='lightcyan')
 
 # ============================================================================
 # UPDATE CALLBACKS
@@ -803,6 +1102,13 @@ for name, textbox in text_boxes.items():
 # colormap_radio.on_clicked(update_colormap)
 reverse_radio.on_clicked(update_direction)
 color_filter_radio.on_clicked(update_color_filter)
+
+# Export button callback
+def on_export_button_clicked(event):
+    """Handle export animation button click."""
+    export_animation_to_gif(params)
+
+export_button.on_clicked(on_export_button_clicked)
 
 # ============================================================================
 # PARAMS FILE WATCHER
