@@ -53,7 +53,7 @@
       "color": "CRAYONS.blue"
     },
     {
-      "position": 0.06,
+      "position": 0.05,
       "color": "CRAYONS.light_blue"
     },
     {
@@ -61,11 +61,11 @@
       "color": "CRAYONS.green"
     },    
     {
-      "position": 0.2,
+      "position": 0.22,
       "color": "CRAYONS.green"
     },
     {
-      "position": 0.38,
+      "position": 0.41,
       "color": "CRAYONS.dark_blue2"
     },
     {
@@ -73,11 +73,11 @@
       "color": "CRAYONS.xdark_blue"
     },
     {
-      "position": 0.65,
+      "position": 0.64,
       "color": "CRAYONS.dark_blue2"
     },
     {
-      "position": 0.74,
+      "position": 0.8,
       "color": "CRAYONS.dark_blue"
     },
     {
@@ -86,8 +86,8 @@
     }
   ],
   "FIG_SIZE_PX": 2000,
-  "MIN_LINEWIDTH": 10,
-  "MAX_LINEWIDTH": 45,
+  "MIN_LINEWIDTH": 6,
+  "MAX_LINEWIDTH": 42,
   "LINEWIDTH_EXPONENT": 1,
   "WEIGHT_BASE_OFFSET": 0.845,
   "WEIGHT_AMPLITUDE": 0.2,
@@ -102,5 +102,11 @@
   "ANIMATION_FRAMES": 60,
   "WAVE_WIDTH": 0.15,
   "WAVE_BRIGHTNESS": 2.5,
-  "BACKGROUND_COLOR": "#373737"
+  "ICON_SIZES_PX": [16, 32, 64, 96, 128, 256, 512],
+  "FAVICON_SIZES_PX": [16, 32, 48],
+  "OUTPUT_BACKGROUNDS": {
+    "light": "#ffffff",
+    "dark": "#2D2C2B",
+    "transparent": null
+  }
 }

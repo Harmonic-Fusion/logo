@@ -54,7 +54,14 @@ default_params = {
     'ANIMATION_FRAMES': 60,  # Number of frames in animation
     'WAVE_WIDTH': 0.15,  # Width of the brightness wave (0-1, fraction of curve)
     'WAVE_BRIGHTNESS': 1.5,  # Brightness multiplier at wave peak
-    'BACKGROUND_COLOR': '#1F1F1F',  # Background color for renders (not used for transparent PNG)
+    # Output generation settings
+    'ICON_SIZES_PX': [16, 32, 64, 96, 128, 256, 512],
+    'FAVICON_SIZES_PX': [16, 32, 48],
+    'OUTPUT_BACKGROUNDS': {
+        'light': '#ffffff',
+        'dark': '#2D2C2B',
+        'transparent': None,
+    },
 }
 
 # Available colormaps
@@ -82,15 +89,32 @@ params_reload_queue: queue.Queue[dict] = queue.Queue()
 # Output render settings
 OUTPUT_DIR = 'renders'
 OUTPUT_BASENAME = 'lissajous'
-# Icon generation settings (sizes in pixels)
-ICON_SIZES_PX = [16, 32, 48, 64, 96, 128, 180, 192, 256, 512]
-FAVICON_SIZES_PX = [16, 32, 48]
-# Background color helper function (gets from params, falls back to default)
+# Background color helper function (uses dark background from OUTPUT_BACKGROUNDS)
 def get_bg_color(params=None):
-    """Get background color from params or return default."""
+    """Get background color from params OUTPUT_BACKGROUNDS or return default dark."""
     if params is not None:
-        return params.get('BACKGROUND_COLOR', default_params['BACKGROUND_COLOR'])
-    return default_params['BACKGROUND_COLOR']
+        output_bg = params.get('OUTPUT_BACKGROUNDS', default_params['OUTPUT_BACKGROUNDS'])
+        return output_bg.get('dark', '#2D2C2B')
+    return default_params['OUTPUT_BACKGROUNDS'].get('dark', '#2D2C2B')
+
+def resolve_background_color(bg_spec, params=None):
+    """Resolve background color specification to actual color or None for transparent.
+    
+    Args:
+        bg_spec: Background specification - can be:
+            - Hex color string (e.g., '#000000')
+            - 'transparent' - returns None
+            - None - returns None (for transparent)
+        params: Optional parameter dictionary (not currently used, kept for compatibility)
+    
+    Returns:
+        Hex color string or None for transparent
+    """
+    if bg_spec is None or bg_spec == 'transparent':
+        return None
+    else:
+        # Assume it's a hex color string
+        return bg_spec
 
 # ============================================================================
 # COLOR HELPERS
@@ -589,41 +613,89 @@ def save_render_outputs(fig, params=None):
         save_kwargs = dict(bbox_inches='tight', pad_inches=0)
         base_path = os.path.join(OUTPUT_DIR, OUTPUT_BASENAME)
         bg_color = get_bg_color(params)
-        # Standard SVG and PNG
+        # Standard SVG - keep in root
         fig.savefig(f"{base_path}.svg", format='svg', **save_kwargs)
-        fig.savefig(f"{base_path}.png", format='png', facecolor=fig.get_facecolor(), **save_kwargs)
-        # Transparent PNG variant - do not include background color
-        fig.savefig(f"{base_path}_transparent.png", format='png', transparent=True, **save_kwargs)
-        # Generate favicon.ico and multiple icon sizes with dark background
+        # Transparent PNG variant - used as base for generating variants (temporary file)
         transparent_png = f"{base_path}_transparent.png"
+        fig.savefig(transparent_png, format='png', transparent=True, **save_kwargs)
+        
+        # Generate PNG variants with different backgrounds
         if os.path.exists(transparent_png):
             try:
                 with Image.open(transparent_png) as img:
                     img = img.convert("RGBA")
-                    # Convert background color hex to RGB tuple for PIL
+                    img_width, img_height = img.size
+                    
+                    # Get settings from params
+                    output_backgrounds = params.get('OUTPUT_BACKGROUNDS', default_params['OUTPUT_BACKGROUNDS']) if params else default_params['OUTPUT_BACKGROUNDS']
+                    icon_sizes = params.get('ICON_SIZES_PX', default_params['ICON_SIZES_PX']) if params else default_params['ICON_SIZES_PX']
+                    favicon_sizes = params.get('FAVICON_SIZES_PX', default_params['FAVICON_SIZES_PX']) if params else default_params['FAVICON_SIZES_PX']
+                    
+                    # Generate output variants with different backgrounds in separate folders
+                    for variant_name, bg_spec in output_backgrounds.items():
+                        resolved_bg = resolve_background_color(bg_spec, params)
+                        
+                        # Create folder for this variant
+                        variant_dir = os.path.join(OUTPUT_DIR, variant_name)
+                        os.makedirs(variant_dir, exist_ok=True)
+                        variant_base_path = os.path.join(variant_dir, OUTPUT_BASENAME)
+                        
+                        if resolved_bg is None:
+                            # For transparent, save PNG without background
+                            variant_path = f"{variant_base_path}.png"
+                            img.save(variant_path, format='PNG')
+                        else:
+                            # Convert background color hex to RGB tuple for PIL
+                            bg_rgb = hex_to_rgb(resolved_bg)
+                            bg_color_rgba = tuple(int(c * 255) for c in bg_rgb) + (255,)
+                            # Create a new image with the specified background
+                            variant_img = Image.new("RGBA", (img_width, img_height), bg_color_rgba)
+                            # Composite the transparent image onto the background
+                            variant_img.paste(img, (0, 0), img)
+                            variant_path = f"{variant_base_path}.png"
+                            variant_img.save(variant_path, format='PNG')
+                        
+                        # Generate icons for this variant
+                        for size in icon_sizes:
+                            icon_path = f"{variant_base_path}_{size}.png"
+                            if resolved_bg is None:
+                                # For transparent, save without background
+                                resized = img.resize((size, size), resample=Image.LANCZOS)
+                                resized.save(icon_path, format='PNG')
+                            else:
+                                # Resize the transparent image
+                                resized = img.resize((size, size), resample=Image.LANCZOS)
+                                # Convert background color hex to RGB tuple for PIL
+                                bg_rgb = hex_to_rgb(resolved_bg)
+                                bg_color_rgba = tuple(int(c * 255) for c in bg_rgb) + (255,)
+                                # Create a new image with the specified background
+                                icon_with_bg = Image.new("RGBA", (size, size), bg_color_rgba)
+                                # Composite the resized image onto the background
+                                icon_with_bg.paste(resized, (0, 0), resized)
+                                icon_with_bg.save(icon_path, format='PNG')
+                        
+                        # Generate favicon.ico for this variant (for all non-transparent variants)
+                        if resolved_bg is not None:
+                            favicon_path = os.path.join(variant_dir, "favicon.ico")
+                            favicon_base_size = max(favicon_sizes)
+                            favicon_resized = img.resize((favicon_base_size, favicon_base_size), resample=Image.LANCZOS)
+                            bg_rgb = hex_to_rgb(resolved_bg)
+                            bg_color_rgba = tuple(int(c * 255) for c in bg_rgb) + (255,)
+                            favicon_with_bg = Image.new("RGBA", (favicon_base_size, favicon_base_size), bg_color_rgba)
+                            favicon_with_bg.paste(favicon_resized, (0, 0), favicon_resized)
+                            favicon_with_bg.save(favicon_path, format='ICO', sizes=[(s, s) for s in favicon_sizes])
+                    
+                    # Generate default favicon.ico in root
+                    favicon_path = os.path.join(OUTPUT_DIR, "favicon.ico")
+                    favicon_base_size = max(favicon_sizes)
+                    favicon_resized = img.resize((favicon_base_size, favicon_base_size), resample=Image.LANCZOS)
                     bg_rgb = hex_to_rgb(bg_color)
                     bg_color_rgba = tuple(int(c * 255) for c in bg_rgb) + (255,)
-                    
-                    for size in ICON_SIZES_PX:
-                        icon_path = f"{base_path}_{size}.png"
-                        # Resize the transparent image
-                        resized = img.resize((size, size), resample=Image.LANCZOS)
-                        # Create a new image with dark background
-                        icon_with_bg = Image.new("RGBA", (size, size), bg_color_rgba)
-                        # Composite the resized image onto the dark background
-                        icon_with_bg.paste(resized, (0, 0), resized)
-                        icon_with_bg.save(icon_path, format='PNG')
-                    
-                    # Generate favicon with dark background
-                    favicon_path = os.path.join(OUTPUT_DIR, "favicon.ico")
-                    # Use the largest favicon size for the base image
-                    favicon_base_size = max(FAVICON_SIZES_PX)
-                    favicon_resized = img.resize((favicon_base_size, favicon_base_size), resample=Image.LANCZOS)
                     favicon_with_bg = Image.new("RGBA", (favicon_base_size, favicon_base_size), bg_color_rgba)
                     favicon_with_bg.paste(favicon_resized, (0, 0), favicon_resized)
-                    favicon_with_bg.save(favicon_path, format='ICO', sizes=[(s, s) for s in FAVICON_SIZES_PX])
+                    favicon_with_bg.save(favicon_path, format='ICO', sizes=[(s, s) for s in favicon_sizes])
             except Exception as icon_err:
-                print(f"Error generating icons: {icon_err}")
+                print(f"Error generating icons/variants: {icon_err}")
     except Exception as e:
         print(f"Error saving render outputs: {e}")
 
