@@ -384,7 +384,7 @@ def apply_color_filter_to_cmap(cmap, filter_name):
 
 def build_segment_zorders(num_segments, z_segments):
     """
-    Build per-segment z-order array using step-wise segments.
+    Build per-segment z-order array using linear interpolation between control points.
     
     Args:
         num_segments: Number of segments in the curve
@@ -405,15 +405,11 @@ def build_segment_zorders(num_segments, z_segments):
         cleaned.insert(0, {'position': 0.0, 'z': cleaned[0]['z']})
     if cleaned[-1]['position'] < 1.0:
         cleaned.append({'position': 1.0, 'z': cleaned[-1]['z']})
-    positions = [s['position'] for s in cleaned]
-    z_values = [s['z'] for s in cleaned]
+    positions = np.array([s['position'] for s in cleaned])
+    z_values = np.array([s['z'] for s in cleaned])
     segment_positions = np.linspace(0.0, 1.0, num_segments, endpoint=True)
-    z_orders = np.empty(num_segments)
-    idx = 0
-    for i, pos in enumerate(segment_positions):
-        while idx + 1 < len(positions) and pos >= positions[idx + 1] - 1e-12:
-            idx += 1
-        z_orders[i] = z_values[idx]
+    # Use linear interpolation to compute z-order for each segment position
+    z_orders = np.interp(segment_positions, positions, z_values)
     return z_orders
 
 # ============================================================================

@@ -15,15 +15,15 @@
   "COLOR_FILTER": "none",
   "DRAW_REVERSE": false,
   "CRAYONS": {
-    "blue": "#0686eb",
-    "light_blue": "#41a0fe",
-    "green": "#00ae51",
+    "blue": "#0182e4",
+    "light_blue": "#0895ec",
+    "green": "#02ab57",
     "light_green": "#05d760",
+    "dark_green": "#015813",
     "xdark_blue": "#002f54",
-    "dark_blue2": "#02568c",
-    "dark_blue": "#056fa0",
+    "dark_blue2": "#015991",
+    "dark_blue": "#017ab0",
     "--": "--",
-    "dark_green": "#008521",
     "dark_purple": "#1f153f",
     "orange": "#ec9003"
   },
@@ -49,7 +49,7 @@
       "color": "CRAYONS.green"
     },
     {
-      "position": 0.28,
+      "position": 0.32,
       "color": "CRAYONS.dark_green"
     },
     {
@@ -71,19 +71,19 @@
       "z": 1
     },
     {
+      "position": 0.23,
+      "z": 2
+    },    
+    {
       "position": 0.285,
       "z": 0
     },
     {
-      "position": 0.75,
-      "z": 1
-    },
-    {
-      "position": 0.8,
+      "position": 0.45,
       "z": 0
     },
     {
-      "position": 0.9,
+      "position": 0.75,
       "z": 1
     }
   ],  
