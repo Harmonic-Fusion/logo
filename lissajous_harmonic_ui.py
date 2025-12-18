@@ -603,6 +603,7 @@ def update_plot(params, wave_position=None):
     
     # Update the plot figure specifically
     ax.figure.canvas.draw_idle()
+    # Regenerate all export images (SVG, PNG, icons, favicons) when parameters change
     save_render_outputs(ax.figure, params)
 
 

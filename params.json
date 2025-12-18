@@ -7,7 +7,7 @@
     0.9
   ],
   "N_SAMPLES": 9000.0,
-  "SAMPLE_MULTIPLIER": 2.0,
+  "SAMPLE_MULTIPLIER": 0.1,
   "CLIP_START": 0.0,
   "CLIP_END": 0.90,
   "ROTATION_ANGLE": -90.0,
@@ -15,16 +15,51 @@
   "COLOR_FILTER": "none",
   "DRAW_REVERSE": false,
   "CRAYONS": {
-    "light_blue": "#51aeff",
     "blue": "#0686eb",
-    "dark_blue": "#015b91",
-    "dark_blue2": "#003253",
-    "xdark_blue": "#080d1b",
+    "light_blue": "#41a0fe",
+    "green": "#00ae51",
+    "xdark_blue": "#002f54",
+    "dark_blue2": "#02568c",
+    "dark_blue": "#056fa0",
+    "--": "--",
+    "dark_green": "#008521",
     "dark_purple": "#1f153f",
-    "green": "#00bb58",
-    "dark_green": "#007100",
     "orange": "#ec9003"
   },
+  "CUSTOM_COLORS": [
+    {
+      "position": 0,
+      "color": "CRAYONS.blue"
+    },
+    {
+      "position": 0.05,
+      "color": "CRAYONS.light_blue"
+    },
+    {
+      "position": 0.12,
+      "color": "CRAYONS.green"
+    },    
+    {
+      "position": 0.20,
+      "color": "CRAYONS.green"
+    },    
+    {
+      "position": 0.28,
+      "color": "CRAYONS.dark_green"
+    },
+    {
+      "position": 0.5,
+      "color": "CRAYONS.xdark_blue"
+    },
+    {
+      "position": 0.8,
+      "color": "CRAYONS.dark_blue"
+    },
+    {
+      "position": 0.9,
+      "color": "CRAYONS.blue"
+    }
+  ],
   "Z_ORDER_SEGMENTS": [
     {
       "position": 0.0,
@@ -46,45 +81,7 @@
       "position": 0.9,
       "z": 1
     }
-  ],
-  "CUSTOM_COLORS": [
-    {
-      "position": 0,
-      "color": "CRAYONS.blue"
-    },
-    {
-      "position": 0.05,
-      "color": "CRAYONS.light_blue"
-    },
-    {
-      "position": 0.12,
-      "color": "CRAYONS.green"
-    },    
-    {
-      "position": 0.22,
-      "color": "CRAYONS.green"
-    },
-    {
-      "position": 0.41,
-      "color": "CRAYONS.dark_blue2"
-    },
-    {
-      "position": 0.53,
-      "color": "CRAYONS.xdark_blue"
-    },
-    {
-      "position": 0.64,
-      "color": "CRAYONS.dark_blue2"
-    },
-    {
-      "position": 0.8,
-      "color": "CRAYONS.dark_blue"
-    },
-    {
-      "position": 0.9,
-      "color": "CRAYONS.blue"
-    }
-  ],
+  ],  
   "FIG_SIZE_PX": 2000,
   "MIN_LINEWIDTH": 6,
   "MAX_LINEWIDTH": 42,
