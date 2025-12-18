@@ -54,6 +54,7 @@ default_params = {
     'ANIMATION_FRAMES': 60,  # Number of frames in animation
     'WAVE_WIDTH': 0.15,  # Width of the brightness wave (0-1, fraction of curve)
     'WAVE_BRIGHTNESS': 1.5,  # Brightness multiplier at wave peak
+    'BACKGROUND_COLOR': '#1F1F1F',  # Background color for renders (not used for transparent PNG)
 }
 
 # Available colormaps
@@ -84,8 +85,12 @@ OUTPUT_BASENAME = 'lissajous'
 # Icon generation settings (sizes in pixels)
 ICON_SIZES_PX = [16, 32, 48, 64, 96, 128, 180, 192, 256, 512]
 FAVICON_SIZES_PX = [16, 32, 48]
-# Background color for main render
-BG_COLOR = '#1F1F1F'
+# Background color helper function (gets from params, falls back to default)
+def get_bg_color(params=None):
+    """Get background color from params or return default."""
+    if params is not None:
+        return params.get('BACKGROUND_COLOR', default_params['BACKGROUND_COLOR'])
+    return default_params['BACKGROUND_COLOR']
 
 # ============================================================================
 # COLOR HELPERS
@@ -400,7 +405,7 @@ def update_plot(params, wave_position=None):
     """
     # Clear the axis
     ax.clear()
-    ax.set_facecolor(BG_COLOR)
+    ax.set_facecolor(get_bg_color(params))
     
     # Generate time array - increase samples for smoother curves
     cycles_value = params.get('CYCLES', default_params['CYCLES'])
@@ -574,19 +579,20 @@ def update_plot(params, wave_position=None):
     
     # Update the plot figure specifically
     ax.figure.canvas.draw_idle()
-    save_render_outputs(ax.figure)
+    save_render_outputs(ax.figure, params)
 
 
-def save_render_outputs(fig):
+def save_render_outputs(fig, params=None):
     """Save current render to SVG/PNG variants and generate favicons/icons."""
     try:
         os.makedirs(OUTPUT_DIR, exist_ok=True)
         save_kwargs = dict(bbox_inches='tight', pad_inches=0)
         base_path = os.path.join(OUTPUT_DIR, OUTPUT_BASENAME)
+        bg_color = get_bg_color(params)
         # Standard SVG and PNG
         fig.savefig(f"{base_path}.svg", format='svg', **save_kwargs)
         fig.savefig(f"{base_path}.png", format='png', facecolor=fig.get_facecolor(), **save_kwargs)
-        # Transparent PNG variant
+        # Transparent PNG variant - do not include background color
         fig.savefig(f"{base_path}_transparent.png", format='png', transparent=True, **save_kwargs)
         # Generate favicon.ico and multiple icon sizes with dark background
         transparent_png = f"{base_path}_transparent.png"
@@ -594,8 +600,8 @@ def save_render_outputs(fig):
             try:
                 with Image.open(transparent_png) as img:
                     img = img.convert("RGBA")
-                    # Convert BG_COLOR hex to RGB tuple for PIL
-                    bg_rgb = hex_to_rgb(BG_COLOR)
+                    # Convert background color hex to RGB tuple for PIL
+                    bg_rgb = hex_to_rgb(bg_color)
                     bg_color_rgba = tuple(int(c * 255) for c in bg_rgb) + (255,)
                     
                     for size in ICON_SIZES_PX:
@@ -643,11 +649,12 @@ def generate_animation_frame(params, frame_num, total_frames):
     dpi = fig_plot.get_dpi()
     fig_size_px = params.get('FIG_SIZE_PX', default_params['FIG_SIZE_PX'])
     temp_fig = Figure(figsize=(fig_size_px / dpi, fig_size_px / dpi), dpi=dpi)
-    temp_fig.patch.set_facecolor(BG_COLOR)
+    bg_color = get_bg_color(params)
+    temp_fig.patch.set_facecolor(bg_color)
     # Attach non-interactive canvas (won't create GUI windows)
     canvas = FigureCanvasAgg(temp_fig)
     temp_ax = temp_fig.add_subplot(111)
-    temp_ax.set_facecolor(BG_COLOR)
+    temp_ax.set_facecolor(bg_color)
     
     # Generate the plot with wave effect
     _generate_plot_on_axis(temp_ax, params, wave_position)
@@ -656,7 +663,7 @@ def generate_animation_frame(params, frame_num, total_frames):
     canvas.draw()
     buf = io.BytesIO()
     temp_fig.savefig(buf, format='png', bbox_inches='tight', pad_inches=0, 
-                     facecolor=BG_COLOR, dpi=dpi)
+                     facecolor=bg_color, dpi=dpi)
     buf.seek(0)
     
     # Load image from buffer using PIL
@@ -672,7 +679,7 @@ def generate_animation_frame(params, frame_num, total_frames):
 def _generate_plot_on_axis(target_ax, params, wave_position=None):
     """Generate plot on a given axis (helper for animation)."""
     target_ax.clear()
-    target_ax.set_facecolor(BG_COLOR)
+    target_ax.set_facecolor(get_bg_color(params))
     
     # Generate time array - increase samples for smoother curves
     cycles_value = params.get('CYCLES', default_params['CYCLES'])
@@ -850,8 +857,9 @@ fig_plot = plt.figure("Lissajous Curve",
                      figsize=(fig_size_px / _fig_dpi, fig_size_px / _fig_dpi),
                      dpi=_fig_dpi)
 ax = fig_plot.add_subplot(111)
-fig_plot.patch.set_facecolor(BG_COLOR)
-ax.set_facecolor(BG_COLOR)
+bg_color_init = get_bg_color(params)
+fig_plot.patch.set_facecolor(bg_color_init)
+ax.set_facecolor(bg_color_init)
 
 # Create initial plot
 update_plot(params)
