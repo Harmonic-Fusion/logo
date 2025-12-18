@@ -18,6 +18,7 @@
     "blue": "#0686eb",
     "light_blue": "#41a0fe",
     "green": "#00ae51",
+    "light_green": "#05d760",
     "xdark_blue": "#002f54",
     "dark_blue2": "#02568c",
     "dark_blue": "#056fa0",
@@ -38,21 +39,25 @@
     {
       "position": 0.12,
       "color": "CRAYONS.green"
-    },    
+    }, 
     {
-      "position": 0.20,
+      "position": 0.23,
+      "color": "CRAYONS.light_green"
+    },       
+    {
+      "position": 0.26,
       "color": "CRAYONS.green"
-    },    
+    },
     {
       "position": 0.28,
       "color": "CRAYONS.dark_green"
     },
     {
-      "position": 0.5,
+      "position": 0.45,
       "color": "CRAYONS.xdark_blue"
     },
     {
-      "position": 0.8,
+      "position": 0.85,
       "color": "CRAYONS.dark_blue"
     },
     {
@@ -63,10 +68,10 @@
   "Z_ORDER_SEGMENTS": [
     {
       "position": 0.0,
-      "z": 2
+      "z": 1
     },
     {
-      "position": 0.25,
+      "position": 0.285,
       "z": 0
     },
     {

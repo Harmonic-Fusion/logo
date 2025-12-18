@@ -417,6 +417,45 @@ def build_segment_zorders(num_segments, z_segments):
     return z_orders
 
 # ============================================================================
+# ARC-LENGTH PARAMETERIZATION
+# ============================================================================
+
+def arc_length_parameterize(x_high, y_high, t_high, target_n_samples):
+    """
+    Resample curve to have evenly spaced points along arc length.
+    
+    Args:
+        x_high: High-resolution x coordinates
+        y_high: High-resolution y coordinates
+        t_high: High-resolution time values (for weight calculations)
+        target_n_samples: Number of evenly-spaced samples to produce
+    
+    Returns:
+        Tuple of (x_even, y_even, t_even) with evenly spaced arc-length samples
+    """
+    # Compute cumulative arc length
+    dx = np.diff(x_high)
+    dy = np.diff(y_high)
+    segment_lengths = np.sqrt(dx**2 + dy**2)
+    cumulative_length = np.concatenate([[0], np.cumsum(segment_lengths)])
+    total_length = cumulative_length[-1]
+    
+    # Handle edge case where curve has zero length
+    if total_length == 0 or target_n_samples <= 1:
+        return x_high[:target_n_samples], y_high[:target_n_samples], t_high[:target_n_samples]
+    
+    # Create evenly spaced arc length positions
+    even_arc_lengths = np.linspace(0, total_length, target_n_samples)
+    
+    # Interpolate x, y, and t at these evenly spaced arc length positions
+    # Use cumulative_length as the independent variable
+    x_even = np.interp(even_arc_lengths, cumulative_length, x_high)
+    y_even = np.interp(even_arc_lengths, cumulative_length, y_high)
+    t_even = np.interp(even_arc_lengths, cumulative_length, t_high)
+    
+    return x_even, y_even, t_even
+
+# ============================================================================
 # PLOT UPDATE FUNCTION
 # ============================================================================
 
@@ -440,22 +479,31 @@ def update_plot(params, wave_position=None):
     # Increase sample count for smoother curves
     sample_multiplier = params.get('SAMPLE_MULTIPLIER', default_params['SAMPLE_MULTIPLIER'])
     n_samples = int(params['N_SAMPLES'] * sample_multiplier)
-    t = np.linspace(start_cycle * 2*np.pi, end_cycle * 2*np.pi, n_samples)
+    
+    # Generate high-resolution time array for arc-length parameterization
+    # Use much denser sampling to accurately compute arc lengths
+    # Cap the multiplier to avoid excessive memory usage while maintaining accuracy
+    high_res_multiplier = min(max(10, int(50 / max(sample_multiplier, 0.1))), 100)
+    n_high_res = n_samples * high_res_multiplier
+    t_high = np.linspace(start_cycle * 2*np.pi, end_cycle * 2*np.pi, n_high_res)
     if params.get('DRAW_REVERSE'):
-        t = t[::-1]
+        t_high = t_high[::-1]
     
-    # Generate Lissajous curve
-    x = np.sin(params['A'] * t + params['DELTA'])
-    y = np.sin(params['B'] * t)
+    # Generate high-resolution Lissajous curve
+    x_high = np.sin(params['A'] * t_high + params['DELTA'])
+    y_high = np.sin(params['B'] * t_high)
     
-    # Apply rotation
+    # Apply rotation to high-resolution curve
     if params['ROTATION_ANGLE'] != 0:
         angle_rad = np.deg2rad(params['ROTATION_ANGLE'])
         cos_a = np.cos(angle_rad)
         sin_a = np.sin(angle_rad)
-        x_rotated = x * cos_a - y * sin_a
-        y_rotated = x * sin_a + y * cos_a
-        x, y = x_rotated, y_rotated
+        x_rotated = x_high * cos_a - y_high * sin_a
+        y_rotated = x_high * sin_a + y_high * cos_a
+        x_high, y_high = x_rotated, y_rotated
+    
+    # Resample to evenly spaced arc lengths
+    x, y, t = arc_length_parameterize(x_high, y_high, t_high, n_samples)
     
     # Build line segments for per-segment color + per-segment linewidth
     pts = np.column_stack([x, y])
@@ -763,22 +811,31 @@ def _generate_plot_on_axis(target_ax, params, wave_position=None):
     # Increase sample count for smoother curves
     sample_multiplier = params.get('SAMPLE_MULTIPLIER', default_params['SAMPLE_MULTIPLIER'])
     n_samples = int(params['N_SAMPLES'] * sample_multiplier)
-    t = np.linspace(start_cycle * 2*np.pi, end_cycle * 2*np.pi, n_samples)
+    
+    # Generate high-resolution time array for arc-length parameterization
+    # Use much denser sampling to accurately compute arc lengths
+    # Cap the multiplier to avoid excessive memory usage while maintaining accuracy
+    high_res_multiplier = min(max(10, int(50 / max(sample_multiplier, 0.1))), 100)
+    n_high_res = n_samples * high_res_multiplier
+    t_high = np.linspace(start_cycle * 2*np.pi, end_cycle * 2*np.pi, n_high_res)
     if params.get('DRAW_REVERSE'):
-        t = t[::-1]
+        t_high = t_high[::-1]
     
-    # Generate Lissajous curve
-    x = np.sin(params['A'] * t + params['DELTA'])
-    y = np.sin(params['B'] * t)
+    # Generate high-resolution Lissajous curve
+    x_high = np.sin(params['A'] * t_high + params['DELTA'])
+    y_high = np.sin(params['B'] * t_high)
     
-    # Apply rotation
+    # Apply rotation to high-resolution curve
     if params['ROTATION_ANGLE'] != 0:
         angle_rad = np.deg2rad(params['ROTATION_ANGLE'])
         cos_a = np.cos(angle_rad)
         sin_a = np.sin(angle_rad)
-        x_rotated = x * cos_a - y * sin_a
-        y_rotated = x * sin_a + y * cos_a
-        x, y = x_rotated, y_rotated
+        x_rotated = x_high * cos_a - y_high * sin_a
+        y_rotated = x_high * sin_a + y_high * cos_a
+        x_high, y_high = x_rotated, y_rotated
+    
+    # Resample to evenly spaced arc lengths
+    x, y, t = arc_length_parameterize(x_high, y_high, t_high, n_samples)
     
     # Build line segments
     pts = np.column_stack([x, y])
