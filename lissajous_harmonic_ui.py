@@ -61,6 +61,8 @@ default_params = {
         'light': '#ffffff',
         'dark': '#2D2C2B',
         'transparent': None,
+        'white_on_black': '#000000',
+        'black_on_white': '#ffffff',
     },
 }
 
@@ -651,6 +653,28 @@ def update_plot(params, wave_position=None):
     save_render_outputs(ax.figure, params)
 
 
+def convert_curve_to_color(img, target_color):
+    """Convert all non-transparent pixels in the image to a target color.
+    
+    Args:
+        img: PIL Image in RGBA mode
+        target_color: Tuple (R, G, B) with values 0-255
+    
+    Returns:
+        New PIL Image with curve converted to target color
+    """
+    img_array = np.array(img)
+    # Create a mask for non-transparent pixels (alpha > 0)
+    alpha_mask = img_array[:, :, 3] > 0
+    # Create new image array
+    new_array = img_array.copy()
+    # Set RGB channels to target color for non-transparent pixels
+    new_array[alpha_mask, 0] = target_color[0]  # R
+    new_array[alpha_mask, 1] = target_color[1]  # G
+    new_array[alpha_mask, 2] = target_color[2]  # B
+    # Keep original alpha channel
+    return Image.fromarray(new_array, 'RGBA')
+
 def save_render_outputs(fig, params=None):
     """Save current render to SVG/PNG variants and generate favicons/icons."""
     try:
@@ -685,18 +709,27 @@ def save_render_outputs(fig, params=None):
                         os.makedirs(variant_dir, exist_ok=True)
                         variant_base_path = os.path.join(variant_dir, OUTPUT_BASENAME)
                         
+                        # Handle special color conversion variants
+                        variant_img_to_use = img
+                        if variant_name == 'white_on_black':
+                            # Convert curve to white
+                            variant_img_to_use = convert_curve_to_color(img, (255, 255, 255))
+                        elif variant_name == 'black_on_white':
+                            # Convert curve to black
+                            variant_img_to_use = convert_curve_to_color(img, (0, 0, 0))
+                        
                         if resolved_bg is None:
                             # For transparent, save PNG without background
                             variant_path = f"{variant_base_path}.png"
-                            img.save(variant_path, format='PNG')
+                            variant_img_to_use.save(variant_path, format='PNG')
                         else:
                             # Convert background color hex to RGB tuple for PIL
                             bg_rgb = hex_to_rgb(resolved_bg)
                             bg_color_rgba = tuple(int(c * 255) for c in bg_rgb) + (255,)
                             # Create a new image with the specified background
                             variant_img = Image.new("RGBA", (img_width, img_height), bg_color_rgba)
-                            # Composite the transparent image onto the background
-                            variant_img.paste(img, (0, 0), img)
+                            # Composite the (possibly converted) transparent image onto the background
+                            variant_img.paste(variant_img_to_use, (0, 0), variant_img_to_use)
                             variant_path = f"{variant_base_path}.png"
                             variant_img.save(variant_path, format='PNG')
                         
@@ -705,11 +738,11 @@ def save_render_outputs(fig, params=None):
                             icon_path = f"{variant_base_path}_{size}.png"
                             if resolved_bg is None:
                                 # For transparent, save without background
-                                resized = img.resize((size, size), resample=Image.LANCZOS)
+                                resized = variant_img_to_use.resize((size, size), resample=Image.LANCZOS)
                                 resized.save(icon_path, format='PNG')
                             else:
-                                # Resize the transparent image
-                                resized = img.resize((size, size), resample=Image.LANCZOS)
+                                # Resize the (possibly converted) image
+                                resized = variant_img_to_use.resize((size, size), resample=Image.LANCZOS)
                                 # Convert background color hex to RGB tuple for PIL
                                 bg_rgb = hex_to_rgb(resolved_bg)
                                 bg_color_rgba = tuple(int(c * 255) for c in bg_rgb) + (255,)
@@ -723,7 +756,7 @@ def save_render_outputs(fig, params=None):
                         if resolved_bg is not None:
                             favicon_path = os.path.join(variant_dir, "favicon.ico")
                             favicon_base_size = max(favicon_sizes)
-                            favicon_resized = img.resize((favicon_base_size, favicon_base_size), resample=Image.LANCZOS)
+                            favicon_resized = variant_img_to_use.resize((favicon_base_size, favicon_base_size), resample=Image.LANCZOS)
                             bg_rgb = hex_to_rgb(resolved_bg)
                             bg_color_rgba = tuple(int(c * 255) for c in bg_rgb) + (255,)
                             favicon_with_bg = Image.new("RGBA", (favicon_base_size, favicon_base_size), bg_color_rgba)

@@ -9,7 +9,7 @@
   "N_SAMPLES": 9000.0,
   "SAMPLE_MULTIPLIER": 0.1,
   "CLIP_START": 0.0,
-  "CLIP_END": 0.90,
+  "CLIP_END": 0.9,
   "ROTATION_ANGLE": -90.0,
   "COLORMAP": "hot",
   "COLOR_FILTER": "none",
@@ -29,64 +29,51 @@
   },
   "CUSTOM_COLORS": [
     {
-      "position": 0,
-      "color": "CRAYONS.blue"
+      "position": 0.0,
+      "color": "CRAYONS.blue",
+      "alpha": 1.0
     },
     {
       "position": 0.05,
-      "color": "CRAYONS.light_blue"
+      "color": "CRAYONS.light_blue",
+      "alpha": 1.0
     },
     {
       "position": 0.12,
-      "color": "CRAYONS.green"
-    }, 
+      "color": "CRAYONS.green",
+      "alpha": 1.0
+    },
     {
       "position": 0.23,
-      "color": "CRAYONS.light_green"
-    },       
+      "color": "CRAYONS.light_green",
+      "alpha": 1.0
+    },
     {
       "position": 0.26,
-      "color": "CRAYONS.green"
+      "color": "CRAYONS.green",
+      "alpha": 1.0
     },
     {
       "position": 0.32,
-      "color": "CRAYONS.dark_green"
+      "color": "CRAYONS.dark_green",
+      "alpha": 1.0
     },
     {
       "position": 0.45,
-      "color": "CRAYONS.xdark_blue"
+      "color": "CRAYONS.xdark_blue",
+      "alpha": 1.0
     },
     {
       "position": 0.85,
-      "color": "CRAYONS.dark_blue"
+      "color": "CRAYONS.dark_blue",
+      "alpha": 1.0
     },
     {
       "position": 0.9,
-      "color": "CRAYONS.blue"
+      "color": "CRAYONS.blue",
+      "alpha": 1.0
     }
   ],
-  "Z_ORDER_SEGMENTS": [
-    {
-      "position": 0.0,
-      "z": 1
-    },
-    {
-      "position": 0.23,
-      "z": 2
-    },    
-    {
-      "position": 0.285,
-      "z": 0
-    },
-    {
-      "position": 0.45,
-      "z": 0
-    },
-    {
-      "position": 0.75,
-      "z": 1
-    }
-  ],  
   "FIG_SIZE_PX": 2000,
   "MIN_LINEWIDTH": 6,
   "MAX_LINEWIDTH": 42,
@@ -100,15 +87,51 @@
   "WEIGHT_X_BLEND_MIN": 0.25,
   "WEIGHT_X_BLEND_MAX": 0.689,
   "AXIS_LIMIT": 1.5,
+  "Z_ORDER_SEGMENTS": [
+    {
+      "position": 0.0,
+      "z": 1.0
+    },
+    {
+      "position": 0.23,
+      "z": 2.0
+    },
+    {
+      "position": 0.285,
+      "z": 0.0
+    },
+    {
+      "position": 0.45,
+      "z": 0.0
+    },
+    {
+      "position": 0.75,
+      "z": 1.0
+    }
+  ],
   "ANIMATION_SPEED": 20.0,
   "ANIMATION_FRAMES": 60,
   "WAVE_WIDTH": 0.15,
   "WAVE_BRIGHTNESS": 2.5,
-  "ICON_SIZES_PX": [16, 32, 64, 96, 128, 256, 512],
-  "FAVICON_SIZES_PX": [16, 32, 48],
+  "ICON_SIZES_PX": [
+    16,
+    32,
+    64,
+    96,
+    128,
+    256,
+    512
+  ],
+  "FAVICON_SIZES_PX": [
+    16,
+    32,
+    48
+  ],
   "OUTPUT_BACKGROUNDS": {
     "light": "#ffffff",
     "dark": "#2D2C2B",
-    "transparent": null
+    "transparent": null,
+    "white_on_black": "#000000",
+    "black_on_white": "#ffffff"
   }
 }
