@@ -13,6 +13,7 @@ import time
 import io
 from PIL import Image
 import imageio # type: ignore
+from typing import Dict, List, Tuple
 
 # ============================================================================
 # DEFAULT PARAMETERS
@@ -316,7 +317,7 @@ def create_custom_colormap(color_stops, crayons=None, cyclical=True):
         })
     
     # Create colormap - convert hex to RGB
-    cdict = {'red': [], 'green': [], 'blue': [], 'alpha': []}
+    cdict: Dict[str, List[Tuple[float, float, float]]] = {'red': [], 'green': [], 'blue': [], 'alpha': []}
     for stop in sorted_stops:
         pos, color = stop['position'], stop['color']
         alpha_val = max(0.0, min(1.0, stop.get('alpha', 1.0)))
