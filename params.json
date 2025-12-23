@@ -6,11 +6,12 @@
     -0.2,
     0.9
   ],
+  "ENABLE_LABELS": true,
   "N_SAMPLES": 1000.0,
-  "GLOBAL_ALPHA": 1.0,
+  "GLOBAL_ALPHA": 0.95,
   "SAMPLE_MULTIPLIER": 1.0,
   "CLIP_START": 0.0,
-  "CLIP_END": 0.9,
+  "CLIP_END": 0.95,
   "ROTATION_ANGLE": -90.0,
   "COLORMAP": "hot",
   "COLOR_FILTER": "none",
@@ -76,8 +77,8 @@
     }
   ],
   "FIG_SIZE_PX": 2000,
-  "MIN_LINEWIDTH": 6,
-  "MAX_LINEWIDTH": 42,
+  "MIN_LINEWIDTH": 5,
+  "MAX_LINEWIDTH": 15,
   "LINEWIDTH_EXPONENT": 1,
   "WEIGHT_BASE_OFFSET": 0.845,
   "WEIGHT_AMPLITUDE": 0.2,
@@ -95,10 +96,10 @@
     },
     {
       "position": 0.23,
-      "z": 2.0
+      "z": 1.0
     },
     {
-      "position": 0.285,
+      "position": 0.261,
       "z": 0.0
     },
     {
@@ -106,8 +107,8 @@
       "z": 0.0
     },
     {
-      "position": 0.75,
-      "z": 1.0
+      "position": 0.8,
+      "z": 2.0
     }
   ],
   "ANIMATION_SPEED": 20.0,

@@ -1,11 +1,10 @@
 import numpy as np
-import matplotlib
 import matplotlib.pyplot as plt
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_agg import FigureCanvasAgg
-from matplotlib.collections import LineCollection
 from matplotlib.widgets import Slider, TextBox, RadioButtons, Button
 from matplotlib.colors import LinearSegmentedColormap, Normalize
+from scipy.interpolate import interp1d # type: ignore
 import json
 import os
 import queue
@@ -47,7 +46,7 @@ default_params = {
     'WEIGHT_X_BLEND_MIN': 0.3,
     'WEIGHT_X_BLEND_MAX': 0.7,
     'AXIS_LIMIT': 1.1,
-    # Optional per-segment z-order definition (list of {'position': float, 'z': float})
+    # Optional per-point z-order definition (list of {'position': float, 'z': float})
     'Z_ORDER_SEGMENTS': None,
     # Animation parameters
     'ANIMATION_SPEED': 1.0,  # Speed multiplier (1.0 = normal speed)
@@ -55,6 +54,7 @@ default_params = {
     'WAVE_WIDTH': 0.15,  # Width of the brightness wave (0-1, fraction of curve)
     'WAVE_BRIGHTNESS': 1.5,  # Brightness multiplier at wave peak
     'GLOBAL_ALPHA': 1.0,  # Global alpha multiplier for all colors (0-1)
+    'ENABLE_LABELS': False,  # Enable hover labels showing point information
     # Output generation settings
     'ICON_SIZES_PX': [16, 32, 64, 96, 128, 256, 512],
     'FAVICON_SIZES_PX': [16, 32, 48],
@@ -385,16 +385,73 @@ def apply_color_filter_to_cmap(cmap, filter_name):
     return LinearSegmentedColormap.from_list(f"{cmap.name}_{filter_key}", colors)
 
 
-def build_segment_zorders(num_segments, z_segments):
+def calculate_max_x_position(params):
     """
-    Build per-segment z-order array using linear interpolation between control points.
+    Calculate the normalized position [0, 1] where x is maximum on the curve.
     
     Args:
-        num_segments: Number of segments in the curve
-        z_segments: List of dicts with 'position' (0-1) and 'z'
+        params: Parameter dictionary
     
     Returns:
-        ndarray of z-order values (length num_segments) or None if unused.
+        float: Normalized position where x is maximum, or None if calculation fails
+    """
+    try:
+        # Generate uniform time array
+        cycles_value = params.get('CYCLES', default_params['CYCLES'])
+        if isinstance(cycles_value, (list, tuple)) and len(cycles_value) >= 2:
+            start_cycle, end_cycle = cycles_value[0], cycles_value[1]
+        else:
+            start_cycle, end_cycle = 0.0, float(cycles_value)
+        
+        # Use high resolution for accurate max finding
+        n_samples = 10000
+        t = np.linspace(start_cycle * 2*np.pi, end_cycle * 2*np.pi, n_samples)
+        if params.get('DRAW_REVERSE'):
+            t = t[::-1]
+        
+        # Generate Lissajous curve
+        x = np.sin(params['A'] * t + params['DELTA'])
+        y = np.sin(params['B'] * t)
+        
+        # Apply rotation
+        if params['ROTATION_ANGLE'] != 0:
+            angle_rad = np.deg2rad(params['ROTATION_ANGLE'])
+            cos_a = np.cos(angle_rad)
+            sin_a = np.sin(angle_rad)
+            x_rotated = x * cos_a - y * sin_a
+            y_rotated = x * sin_a + y * cos_a
+            x, y = x_rotated, y_rotated
+        
+        # Normalized position based on time (uniform in parameter space)
+        normalized_position = np.linspace(0, 1, n_samples)
+        
+        # Clip points to normalized position [CLIP_START, CLIP_END]
+        clip_start = params.get('CLIP_START', default_params['CLIP_START'])
+        clip_end = params.get('CLIP_END', default_params['CLIP_END'])
+        clip_mask = (normalized_position >= clip_start) & (normalized_position <= clip_end)
+        x_clipped = x[clip_mask]
+        position_clipped = normalized_position[clip_mask]
+        
+        # Find index where x is maximum
+        max_idx = np.argmax(x_clipped)
+        max_x_position = position_clipped[max_idx]
+        
+        return float(max_x_position)
+    except Exception as e:
+        print(f"Error calculating max x position: {e}")
+        return None
+
+def build_point_zorders(num_points, z_segments, params=None):
+    """
+    Build per-point z-order array using smooth cubic interpolation between control points.
+    
+    Args:
+        num_points: Number of points in the curve
+        z_segments: List of dicts with 'position' (0-1) and 'z'
+        params: Optional parameter dictionary for calculating max x position
+    
+    Returns:
+        ndarray of z-order values (length num_points) or None if unused.
     """
     if not z_segments:
         return None
@@ -403,16 +460,53 @@ def build_segment_zorders(num_segments, z_segments):
     cleaned = sorted(cleaned, key=lambda s: s['position'])
     if not cleaned:
         return None
+    
+    # If params provided and there's a segment near 0.261, try to calculate exact max x position
+    if params is not None:
+        max_x_pos = calculate_max_x_position(params)
+        if max_x_pos is not None:
+            # Find segment closest to 0.261 and update it to exact max x position
+            for seg in cleaned:
+                if abs(seg['position'] - 0.261) < 0.01:  # Within 1% of 0.261
+                    old_pos = seg['position']
+                    seg['position'] = max_x_pos
+                    print(f"Updated z-order position from {old_pos:.6f} to calculated max x position {max_x_pos:.6f}")
+                    # Re-sort after updating position
+                    cleaned = sorted(cleaned, key=lambda s: s['position'])
+                    break
+    
     # Ensure coverage of [0, 1]
     if cleaned[0]['position'] > 0.0:
         cleaned.insert(0, {'position': 0.0, 'z': cleaned[0]['z']})
     if cleaned[-1]['position'] < 1.0:
         cleaned.append({'position': 1.0, 'z': cleaned[-1]['z']})
+    
+    # Final sort to ensure monotonicity
+    cleaned = sorted(cleaned, key=lambda s: s['position'])
     positions = np.array([s['position'] for s in cleaned])
     z_values = np.array([s['z'] for s in cleaned])
-    segment_positions = np.linspace(0.0, 1.0, num_segments, endpoint=True)
-    # Use linear interpolation to compute z-order for each segment position
-    z_orders = np.interp(segment_positions, positions, z_values)
+    point_positions = np.linspace(0.0, 1.0, num_points, endpoint=True)
+    
+    # Use cubic interpolation for smoother z-order transitions
+    positions_sorted = positions
+    z_values_sorted = z_values
+    
+    # Use cubic interpolation for smooth transitions
+    if len(positions_sorted) >= 4:
+        # Cubic interpolation requires at least 4 points
+        interp_func = interp1d(positions_sorted, z_values_sorted, kind='cubic', 
+                              bounds_error=False, fill_value='extrapolate')
+        z_orders = interp_func(point_positions)
+    elif len(positions_sorted) >= 2:
+        # Fall back to quadratic if we have 3 points, linear if 2
+        kind = 'quadratic' if len(positions_sorted) >= 3 else 'linear'
+        interp_func = interp1d(positions_sorted, z_values_sorted, kind=kind, 
+                              bounds_error=False, fill_value='extrapolate')
+        z_orders = interp_func(point_positions)
+    else:
+        # Fall back to simple linear interpolation
+        z_orders = np.interp(point_positions, positions_sorted, z_values_sorted)
+    
     return z_orders
 
 # ============================================================================
@@ -468,64 +562,46 @@ def update_plot(params, wave_position=None):
     # Clear the axis
     ax.clear()
     ax.set_facecolor(get_bg_color(params))
-    
-    # Generate time array - increase samples for smoother curves
+        
+    # Generate uniform time array
     cycles_value = params.get('CYCLES', default_params['CYCLES'])
     if isinstance(cycles_value, (list, tuple)) and len(cycles_value) >= 2:
         start_cycle, end_cycle = cycles_value[0], cycles_value[1]
     else:
         start_cycle, end_cycle = 0.0, float(cycles_value)
-    # Increase sample count for smoother curves
-    sample_multiplier = params.get('SAMPLE_MULTIPLIER', default_params['SAMPLE_MULTIPLIER'])
-    n_samples = int(params['N_SAMPLES'] * sample_multiplier)
     
-    # Generate high-resolution time array for arc-length parameterization
-    # Use much denser sampling to accurately compute arc lengths
-    # Cap the multiplier to avoid excessive memory usage while maintaining accuracy
-    high_res_multiplier = min(max(10, int(50 / max(sample_multiplier, 0.1))), 100)
-    n_high_res = n_samples * high_res_multiplier
-    t_high = np.linspace(start_cycle * 2*np.pi, end_cycle * 2*np.pi, n_high_res)
+    # Use N_SAMPLES directly for number of points
+    n_samples = int(params['N_SAMPLES'])
+    
+    # Generate uniform time array
+    t = np.linspace(start_cycle * 2*np.pi, end_cycle * 2*np.pi, n_samples)
     if params.get('DRAW_REVERSE'):
-        t_high = t_high[::-1]
+        t = t[::-1]
     
-    # Generate high-resolution Lissajous curve
-    x_high = np.sin(params['A'] * t_high + params['DELTA'])
-    y_high = np.sin(params['B'] * t_high)
+    # Generate Lissajous curve
+    x = np.sin(params['A'] * t + params['DELTA'])
+    y = np.sin(params['B'] * t)
     
-    # Apply rotation to high-resolution curve
+    # Apply rotation
     if params['ROTATION_ANGLE'] != 0:
         angle_rad = np.deg2rad(params['ROTATION_ANGLE'])
         cos_a = np.cos(angle_rad)
         sin_a = np.sin(angle_rad)
-        x_rotated = x_high * cos_a - y_high * sin_a
-        y_rotated = x_high * sin_a + y_high * cos_a
-        x_high, y_high = x_rotated, y_rotated
+        x_rotated = x * cos_a - y * sin_a
+        y_rotated = x * sin_a + y * cos_a
+        x, y = x_rotated, y_rotated
     
-    # Resample to evenly spaced arc lengths
-    x, y, t = arc_length_parameterize(x_high, y_high, t_high, n_samples)
+    # Normalized position based on time (uniform in parameter space)
+    normalized_position = np.linspace(0, 1, n_samples)
     
-    # Build line segments for per-segment color + per-segment linewidth
-    pts = np.column_stack([x, y])
-    segs = np.stack([pts[:-1], pts[1:]], axis=1)
-    
-    # Compute cumulative arc length along the curve for position-based clipping
-    dx = np.diff(x)
-    dy = np.diff(y)
-    segment_lengths = np.sqrt(dx**2 + dy**2)
-    cumulative_length = np.concatenate([[0], np.cumsum(segment_lengths)])
-    # Normalize cumulative length to [0, 1]
-    if cumulative_length[-1] > 0:
-        normalized_position = cumulative_length / cumulative_length[-1]
-    else:
-        normalized_position = np.linspace(0, 1, len(cumulative_length))
-    
-    # Clip segments to normalized position [CLIP_START, CLIP_END]
-    # Use segment midpoint position for filtering
-    segment_positions = (normalized_position[:-1] + normalized_position[1:]) / 2
+    # Clip points to normalized position [CLIP_START, CLIP_END]
     clip_start = params.get('CLIP_START', default_params['CLIP_START'])
     clip_end = params.get('CLIP_END', default_params['CLIP_END'])
-    clip_mask = (segment_positions >= clip_start) & (segment_positions <= clip_end)
-    segs = segs[clip_mask]
+    clip_mask = (normalized_position >= clip_start) & (normalized_position <= clip_end)
+    x_clipped = x[clip_mask]
+    y_clipped = y[clip_mask]
+    t_clipped = t[clip_mask]
+    position_clipped = normalized_position[clip_mask]
     
     # Get colormap (custom or built-in)
     if params.get('CUSTOM_COLORS') and len(params.get('CUSTOM_COLORS', [])) >= 2:
@@ -541,7 +617,7 @@ def update_plot(params, wave_position=None):
     cmap = apply_color_filter_to_cmap(cmap, params.get('COLOR_FILTER', 'none'))
     
     # Color progression (by normalized position) - clipped to [0, 1]
-    c = segment_positions[clip_mask]
+    c = position_clipped
     
     # Apply wave brightness effect if wave_position is provided
     wave_brightness_mult = None
@@ -549,7 +625,7 @@ def update_plot(params, wave_position=None):
         wave_width = params.get('WAVE_WIDTH', default_params['WAVE_WIDTH'])
         wave_brightness = params.get('WAVE_BRIGHTNESS', default_params['WAVE_BRIGHTNESS'])
         
-        # Calculate distance from each segment to wave position
+        # Calculate distance from each point to wave position
         # Use normalized position along curve [0, 1] (already computed as c)
         distances = np.abs(c - wave_position)
         
@@ -564,24 +640,26 @@ def update_plot(params, wave_position=None):
     
     color_norm = Normalize(vmin=0.0, vmax=1.0)
     
-    # Stroke weight calculation (apply clip mask)
+    # Stroke weight calculation for points
     w_base = (params['WEIGHT_BASE_OFFSET'] + 
-              params['WEIGHT_AMPLITUDE'] * np.sin(params['WEIGHT_SIN_FREQ'] * t[:-1] + params['WEIGHT_SIN_PHASE']) * 
-              np.cos(params['WEIGHT_COS_FREQ'] * t[:-1] + params['WEIGHT_COS_PHASE']))
+              params['WEIGHT_AMPLITUDE'] * np.sin(params['WEIGHT_SIN_FREQ'] * t_clipped + params['WEIGHT_SIN_PHASE']) * 
+              np.cos(params['WEIGHT_COS_FREQ'] * t_clipped + params['WEIGHT_COS_PHASE']))
     
     # Normalize x to [0, 1] and blend with base weight
-    x_weight = (x[:-1] + 1) / 2  # maps [-1, 1] to [0, 1]
+    x_weight = (x_clipped + 1) / 2  # maps [-1, 1] to [0, 1]
     w_raw = w_base * (params['WEIGHT_X_BLEND_MIN'] + 
                       (params['WEIGHT_X_BLEND_MAX'] - params['WEIGHT_X_BLEND_MIN']) * x_weight)
     w_norm = (w_raw - w_raw.min()) / (w_raw.max() - w_raw.min())
-    linewidths_all = (params['MIN_LINEWIDTH'] + 
-                      (w_norm**params['LINEWIDTH_EXPONENT']) * 
-                      (params['MAX_LINEWIDTH'] - params['MIN_LINEWIDTH']))
-    # Apply clip mask to linewidths
-    linewidths = linewidths_all[clip_mask]
+    # Map normalized weight directly to marker sizes using MIN_LINEWIDTH and MAX_LINEWIDTH
+    # Scatter plot uses sizes in points^2, so we map MIN_LINEWIDTH^2 to MAX_LINEWIDTH^2
+    min_marker_size = params['MIN_LINEWIDTH'] ** 2
+    max_marker_size = params['MAX_LINEWIDTH'] ** 2
+    marker_sizes = (min_marker_size + 
+                    (w_norm**params['LINEWIDTH_EXPONENT']) * 
+                    (max_marker_size - min_marker_size))
     
-    # Optional per-segment z-order layering
-    z_orders = build_segment_zorders(len(segs), params.get('Z_ORDER_SEGMENTS'))
+    # Optional per-point z-order layering
+    z_orders = build_point_zorders(len(x_clipped), params.get('Z_ORDER_SEGMENTS'), params)
     
     # Get global alpha multiplier
     global_alpha = params.get('GLOBAL_ALPHA', default_params['GLOBAL_ALPHA'])
@@ -596,34 +674,7 @@ def update_plot(params, wave_position=None):
         brightened_colors[:, :3] = np.clip(base_colors[:, :3] * wave_brightness_mult[:, np.newaxis], 0, 1)
         # Apply global alpha
         brightened_colors[:, 3] = brightened_colors[:, 3] * global_alpha
-        
-        if z_orders is None:
-            lc = LineCollection(
-                segs,
-                colors=brightened_colors,
-                linewidths=linewidths,
-                capstyle="round",
-                joinstyle="round",
-                antialiased=True,
-            )
-            ax.add_collection(lc)
-        else:
-            # Draw groups by z-order (ascending) to control stacking
-            unique_z = np.unique(z_orders)
-            for z_val in unique_z:
-                mask = z_orders == z_val
-                if not np.any(mask):
-                    continue
-                lc = LineCollection(
-                    segs[mask],
-                    colors=brightened_colors[mask],
-                    linewidths=linewidths[mask],
-                    capstyle="round",
-                    joinstyle="round",
-                    antialiased=True,
-                )
-                lc.set_zorder(z_val)
-                ax.add_collection(lc)
+        final_colors = brightened_colors
     else:
         # Standard colormap-based rendering
         # Get colors from colormap and apply global alpha
@@ -631,39 +682,50 @@ def update_plot(params, wave_position=None):
         if global_alpha < 1.0:
             base_colors = base_colors.copy()
             base_colors[:, 3] = base_colors[:, 3] * global_alpha
-        
-        if z_orders is None:
-            lc = LineCollection(
-                segs,
-                colors=base_colors,
-                linewidths=linewidths,
-                capstyle="round",
-                joinstyle="round",
-                antialiased=True,
-            )
-            ax.add_collection(lc)
+        final_colors = base_colors
+    
+    # Store point data for hover labels (if enabled)
+    global point_data
+    if params.get('ENABLE_LABELS', False):
+        point_data['x'] = x_clipped.copy()
+        point_data['y'] = y_clipped.copy()
+        point_data['colors'] = final_colors.copy()
+        if z_orders is not None:
+            point_data['z_orders'] = z_orders.copy()
         else:
-            # Draw groups by z-order (ascending) to control stacking
-            unique_z = np.unique(z_orders)
-            for z_val in unique_z:
-                mask = z_orders == z_val
-                if not np.any(mask):
-                    continue
-                lc = LineCollection(
-                    segs[mask],
-                    colors=base_colors[mask],
-                    linewidths=linewidths[mask],
-                    capstyle="round",
-                    joinstyle="round",
-                    antialiased=True,
-                )
-                lc.set_zorder(z_val)
-                ax.add_collection(lc)
+            point_data['z_orders'] = np.zeros(len(x_clipped))
+        point_data['positions'] = position_clipped.copy()
+    else:
+        point_data['x'] = None
+        point_data['y'] = None
+        point_data['colors'] = None
+        point_data['z_orders'] = None
+        point_data['positions'] = None
+    
+    # Map properties directly to each point
+    if z_orders is None:
+        # All points have same z-order, draw in one call
+        colors_list = [tuple(row) for row in final_colors]
+        ax.scatter(x_clipped, y_clipped, c=colors_list, s=marker_sizes, 
+                  edgecolors='none', antialiased=True)
+    else:
+        # Draw each point individually with its own z-order
+        # Sort by z-order to ensure proper layering
+        sort_indices = np.argsort(z_orders)
+        for idx in sort_indices:
+            ax.scatter(x_clipped[idx], y_clipped[idx], 
+                      c=[tuple(final_colors[idx])], 
+                      s=[marker_sizes[idx]], 
+                      edgecolors='none', antialiased=True, 
+                      zorder=z_orders[idx])
     ax.set_aspect("equal", adjustable="box")
     ax.set_xlim(-params['AXIS_LIMIT'], params['AXIS_LIMIT'])
     ax.set_ylim(-params['AXIS_LIMIT'], params['AXIS_LIMIT'])
     ax.axis("off")
     
+    # Set figure size
+    ax.figure.set_size_inches(4, 4)
+
     # Update the plot figure specifically
     ax.figure.canvas.draw_idle()
     # Regenerate all export images (SVG, PNG, icons, favicons) when parameters change
@@ -848,63 +910,45 @@ def _generate_plot_on_axis(target_ax, params, wave_position=None):
     target_ax.clear()
     target_ax.set_facecolor(get_bg_color(params))
     
-    # Generate time array - increase samples for smoother curves
+    # Generate uniform time array
     cycles_value = params.get('CYCLES', default_params['CYCLES'])
     if isinstance(cycles_value, (list, tuple)) and len(cycles_value) >= 2:
         start_cycle, end_cycle = cycles_value[0], cycles_value[1]
     else:
         start_cycle, end_cycle = 0.0, float(cycles_value)
-    # Increase sample count for smoother curves
-    sample_multiplier = params.get('SAMPLE_MULTIPLIER', default_params['SAMPLE_MULTIPLIER'])
-    n_samples = int(params['N_SAMPLES'] * sample_multiplier)
     
-    # Generate high-resolution time array for arc-length parameterization
-    # Use much denser sampling to accurately compute arc lengths
-    # Cap the multiplier to avoid excessive memory usage while maintaining accuracy
-    high_res_multiplier = min(max(10, int(50 / max(sample_multiplier, 0.1))), 100)
-    n_high_res = n_samples * high_res_multiplier
-    t_high = np.linspace(start_cycle * 2*np.pi, end_cycle * 2*np.pi, n_high_res)
+    # Use N_SAMPLES directly for number of points
+    n_samples = int(params['N_SAMPLES'])
+    
+    # Generate uniform time array
+    t = np.linspace(start_cycle * 2*np.pi, end_cycle * 2*np.pi, n_samples)
     if params.get('DRAW_REVERSE'):
-        t_high = t_high[::-1]
+        t = t[::-1]
     
-    # Generate high-resolution Lissajous curve
-    x_high = np.sin(params['A'] * t_high + params['DELTA'])
-    y_high = np.sin(params['B'] * t_high)
+    # Generate Lissajous curve
+    x = np.sin(params['A'] * t + params['DELTA'])
+    y = np.sin(params['B'] * t)
     
-    # Apply rotation to high-resolution curve
+    # Apply rotation
     if params['ROTATION_ANGLE'] != 0:
         angle_rad = np.deg2rad(params['ROTATION_ANGLE'])
         cos_a = np.cos(angle_rad)
         sin_a = np.sin(angle_rad)
-        x_rotated = x_high * cos_a - y_high * sin_a
-        y_rotated = x_high * sin_a + y_high * cos_a
-        x_high, y_high = x_rotated, y_rotated
+        x_rotated = x * cos_a - y * sin_a
+        y_rotated = x * sin_a + y * cos_a
+        x, y = x_rotated, y_rotated
     
-    # Resample to evenly spaced arc lengths
-    x, y, t = arc_length_parameterize(x_high, y_high, t_high, n_samples)
+    # Normalized position based on time (uniform in parameter space)
+    normalized_position = np.linspace(0, 1, n_samples)
     
-    # Build line segments
-    pts = np.column_stack([x, y])
-    segs = np.stack([pts[:-1], pts[1:]], axis=1)
-    
-    # Compute cumulative arc length along the curve for position-based clipping
-    dx = np.diff(x)
-    dy = np.diff(y)
-    segment_lengths = np.sqrt(dx**2 + dy**2)
-    cumulative_length = np.concatenate([[0], np.cumsum(segment_lengths)])
-    # Normalize cumulative length to [0, 1]
-    if cumulative_length[-1] > 0:
-        normalized_position = cumulative_length / cumulative_length[-1]
-    else:
-        normalized_position = np.linspace(0, 1, len(cumulative_length))
-    
-    # Clip segments to normalized position [CLIP_START, CLIP_END]
-    # Use segment midpoint position for filtering
-    segment_positions = (normalized_position[:-1] + normalized_position[1:]) / 2
+    # Clip points to normalized position [CLIP_START, CLIP_END]
     clip_start = params.get('CLIP_START', default_params['CLIP_START'])
     clip_end = params.get('CLIP_END', default_params['CLIP_END'])
-    clip_mask = (segment_positions >= clip_start) & (segment_positions <= clip_end)
-    segs = segs[clip_mask]
+    clip_mask = (normalized_position >= clip_start) & (normalized_position <= clip_end)
+    x_clipped = x[clip_mask]
+    y_clipped = y[clip_mask]
+    t_clipped = t[clip_mask]
+    position_clipped = normalized_position[clip_mask]
     
     # Get colormap
     if params.get('CUSTOM_COLORS') and len(params.get('CUSTOM_COLORS', [])) >= 2:
@@ -919,7 +963,7 @@ def _generate_plot_on_axis(target_ax, params, wave_position=None):
     cmap = apply_color_filter_to_cmap(cmap, params.get('COLOR_FILTER', 'none'))
     
     # Color progression (by normalized position) - clipped to [0, 1]
-    c = segment_positions[clip_mask]
+    c = position_clipped
     
     # Wave brightness effect
     wave_brightness_mult = None
@@ -934,22 +978,24 @@ def _generate_plot_on_axis(target_ax, params, wave_position=None):
     
     color_norm = Normalize(vmin=0.0, vmax=1.0)
     
-    # Stroke weight calculation (apply clip mask)
+    # Stroke weight calculation for points
     w_base = (params['WEIGHT_BASE_OFFSET'] + 
-              params['WEIGHT_AMPLITUDE'] * np.sin(params['WEIGHT_SIN_FREQ'] * t[:-1] + params['WEIGHT_SIN_PHASE']) * 
-              np.cos(params['WEIGHT_COS_FREQ'] * t[:-1] + params['WEIGHT_COS_PHASE']))
-    x_weight = (x[:-1] + 1) / 2
+              params['WEIGHT_AMPLITUDE'] * np.sin(params['WEIGHT_SIN_FREQ'] * t_clipped + params['WEIGHT_SIN_PHASE']) * 
+              np.cos(params['WEIGHT_COS_FREQ'] * t_clipped + params['WEIGHT_COS_PHASE']))
+    x_weight = (x_clipped + 1) / 2
     w_raw = w_base * (params['WEIGHT_X_BLEND_MIN'] + 
                       (params['WEIGHT_X_BLEND_MAX'] - params['WEIGHT_X_BLEND_MIN']) * x_weight)
     w_norm = (w_raw - w_raw.min()) / (w_raw.max() - w_raw.min())
-    linewidths_all = (params['MIN_LINEWIDTH'] + 
-                      (w_norm**params['LINEWIDTH_EXPONENT']) * 
-                      (params['MAX_LINEWIDTH'] - params['MIN_LINEWIDTH']))
-    # Apply clip mask to linewidths
-    linewidths = linewidths_all[clip_mask]
+    # Map normalized weight directly to marker sizes using MIN_LINEWIDTH and MAX_LINEWIDTH
+    # Scatter plot uses sizes in points^2, so we map MIN_LINEWIDTH^2 to MAX_LINEWIDTH^2
+    min_marker_size = params['MIN_LINEWIDTH'] ** 2
+    max_marker_size = params['MAX_LINEWIDTH'] ** 2
+    marker_sizes = (min_marker_size + 
+                    (w_norm**params['LINEWIDTH_EXPONENT']) * 
+                    (max_marker_size - min_marker_size))
     
     # Z-order handling
-    z_orders = build_segment_zorders(len(segs), params.get('Z_ORDER_SEGMENTS'))
+    z_orders = build_point_zorders(len(x_clipped), params.get('Z_ORDER_SEGMENTS'), params)
     
     # Get global alpha multiplier
     global_alpha = params.get('GLOBAL_ALPHA', default_params['GLOBAL_ALPHA'])
@@ -962,18 +1008,22 @@ def _generate_plot_on_axis(target_ax, params, wave_position=None):
         # Apply global alpha
         brightened_colors[:, 3] = brightened_colors[:, 3] * global_alpha
         
+        # Map properties directly to each point
         if z_orders is None:
-            lc = LineCollection(segs, colors=brightened_colors, linewidths=linewidths, capstyle="round", joinstyle="round", antialiased=True)
-            target_ax.add_collection(lc)
+            # All points have same z-order, draw in one call
+            colors_list = [tuple(row) for row in brightened_colors]
+            target_ax.scatter(x_clipped, y_clipped, c=colors_list, s=marker_sizes, 
+                            edgecolors='none', antialiased=True)
         else:
-            unique_z = np.unique(z_orders)
-            for z_val in unique_z:
-                mask = z_orders == z_val
-                if not np.any(mask):
-                    continue
-                lc = LineCollection(segs[mask], colors=brightened_colors[mask], linewidths=linewidths[mask], capstyle="round", joinstyle="round", antialiased=True)
-                lc.set_zorder(z_val)
-                target_ax.add_collection(lc)
+            # Draw each point individually with its own z-order
+            # Sort by z-order to ensure proper layering
+            sort_indices = np.argsort(z_orders)
+            for idx in sort_indices:
+                target_ax.scatter(x_clipped[idx], y_clipped[idx], 
+                                c=[tuple(brightened_colors[idx])], 
+                                s=[marker_sizes[idx]], 
+                                edgecolors='none', antialiased=True, 
+                                zorder=z_orders[idx])
     else:
         # Get colors from colormap and apply global alpha
         base_colors = cmap(c)
@@ -981,18 +1031,22 @@ def _generate_plot_on_axis(target_ax, params, wave_position=None):
             base_colors = base_colors.copy()
             base_colors[:, 3] = base_colors[:, 3] * global_alpha
         
+        # Map properties directly to each point
         if z_orders is None:
-            lc = LineCollection(segs, colors=base_colors, linewidths=linewidths, capstyle="round", joinstyle="round", antialiased=True)
-            target_ax.add_collection(lc)
+            # All points have same z-order, draw in one call
+            colors_list = [tuple(row) for row in base_colors]
+            target_ax.scatter(x_clipped, y_clipped, c=colors_list, s=marker_sizes, 
+                            edgecolors='none', antialiased=True)
         else:
-            unique_z = np.unique(z_orders)
-            for z_val in unique_z:
-                mask = z_orders == z_val
-                if not np.any(mask):
-                    continue
-                lc = LineCollection(segs[mask], colors=base_colors[mask], linewidths=linewidths[mask], capstyle="round", joinstyle="round", antialiased=True)
-                lc.set_zorder(z_val)
-                target_ax.add_collection(lc)
+            # Draw each point individually with its own z-order
+            # Sort by z-order to ensure proper layering
+            sort_indices = np.argsort(z_orders)
+            for idx in sort_indices:
+                target_ax.scatter(x_clipped[idx], y_clipped[idx], 
+                                c=[tuple(base_colors[idx])], 
+                                s=[marker_sizes[idx]], 
+                                edgecolors='none', antialiased=True, 
+                                zorder=z_orders[idx])
     
     target_ax.set_aspect("equal", adjustable="box")
     target_ax.set_xlim(-params['AXIS_LIMIT'], params['AXIS_LIMIT'])
@@ -1031,12 +1085,126 @@ def export_animation_to_gif(params):
     print(f"Animation exported successfully!")
 
 # ============================================================================
+# HOVER LABEL HANDLER
+# ============================================================================
+
+def on_hover(event):
+    """Handle mouse hover events to show point information labels."""
+    global hover_annotation
+    
+    # Only handle events in the main plot axis
+    if event.inaxes != ax:
+        if hover_annotation is not None:
+            hover_annotation.set_visible(False)
+            ax.figure.canvas.draw_idle()
+        return
+    
+    # Check if labels are enabled
+    if not params.get('ENABLE_LABELS', False):
+        if hover_annotation is not None:
+            hover_annotation.set_visible(False)
+            ax.figure.canvas.draw_idle()
+        return
+    
+    # Check if point data is available
+    if (point_data['x'] is None or point_data['y'] is None or 
+        point_data['colors'] is None or point_data['positions'] is None):
+        if hover_annotation is not None:
+            hover_annotation.set_visible(False)
+            ax.figure.canvas.draw_idle()
+        return
+    
+    # Check if mouse is in data coordinates
+    if event.xdata is None or event.ydata is None:
+        if hover_annotation is not None:
+            hover_annotation.set_visible(False)
+            ax.figure.canvas.draw_idle()
+        return
+    
+    # Find nearest point
+    x_data = point_data['x']
+    y_data = point_data['y']
+    
+    # Calculate distances from mouse to all points
+    distances = np.sqrt((x_data - event.xdata)**2 + (y_data - event.ydata)**2)
+    
+    # Convert distance to data coordinates threshold (small threshold for hover)
+    # Use a threshold based on axis limits
+    axis_range = params.get('AXIS_LIMIT', 1.1) * 2
+    threshold = axis_range * 0.02  # 2% of axis range
+    
+    min_idx = np.argmin(distances)
+    min_distance = distances[min_idx]
+    
+    if min_distance > threshold:
+        # Mouse too far from any point, hide annotation
+        if hover_annotation is not None:
+            hover_annotation.set_visible(False)
+            ax.figure.canvas.draw_idle()
+        return
+    
+    # Get point information
+    pos = point_data['positions'][min_idx]
+    x_val = x_data[min_idx]
+    y_val = y_data[min_idx]
+    color_rgba = point_data['colors'][min_idx]
+    z_val = point_data['z_orders'][min_idx] if point_data['z_orders'] is not None else 0.0
+    
+    # Format color as hex
+    color_hex = '#{:02x}{:02x}{:02x}'.format(
+        int(color_rgba[0] * 255),
+        int(color_rgba[1] * 255),
+        int(color_rgba[2] * 255)
+    )
+    
+    # Format RGBA values
+    rgba_str = f"({color_rgba[0]:.3f}, {color_rgba[1]:.3f}, {color_rgba[2]:.3f}, {color_rgba[3]:.3f})"
+    
+    # Create label text
+    label_text = (
+        f"Position: {pos:.2%}\n"
+        f"Color: {color_hex}\n"
+        f"RGBA: {rgba_str}\n"
+        f"Z-order: {z_val:.3f}\n"
+        f"X: {x_val:.4f}\n"
+        f"Y: {y_val:.4f}"
+    )
+    
+    # Create or update annotation
+    if hover_annotation is None:
+        hover_annotation = ax.annotate(
+            label_text,
+            xy=(x_val, y_val),
+            xytext=(10, 10),
+            textcoords='offset points',
+            bbox=dict(boxstyle='round,pad=0.5', facecolor='white', alpha=0.9, edgecolor='black'),
+            fontsize=8,
+            zorder=1000
+        )
+    else:
+        hover_annotation.xy = (x_val, y_val)
+        hover_annotation.set_text(label_text)
+        hover_annotation.set_visible(True)
+    
+    ax.figure.canvas.draw_idle()
+
+# ============================================================================
 # MAIN PLOT WINDOW
 # ============================================================================
 
 # Parameters container (shared between windows)
 # Try to load from file, otherwise use defaults
 params = load_parameters()
+
+# Global storage for point data (for hover labels)
+point_data = {
+    'x': None,
+    'y': None,
+    'colors': None,
+    'z_orders': None,
+    'positions': None,
+}
+hover_annotation = None
 
 # Create main plot figure using pixel size (square)
 _fig_dpi = 300
@@ -1051,6 +1219,9 @@ ax.set_facecolor(bg_color_init)
 
 # Create initial plot
 update_plot(params)
+
+# Connect hover handler for labels
+fig_plot.canvas.mpl_connect('motion_notify_event', on_hover)
 
 # ============================================================================
 # CONTROL WINDOW
@@ -1071,6 +1242,11 @@ color_filter_ax = plt.axes((0.05, 0.90, 0.18, 0.04), figure=fig_controls)
 color_filter_labels = [label for label, _ in color_filter_options]
 color_filter_radio = RadioButtons(color_filter_ax, color_filter_labels)
 color_filter_radio.set_active(filter_value_to_index.get(params.get('COLOR_FILTER', 'none').lower(), 0))
+
+# Radio for enabling hover labels
+enable_labels_ax = plt.axes((0.05, 0.85, 0.15, 0.03), figure=fig_controls)
+enable_labels_radio = RadioButtons(enable_labels_ax, ('Labels Off', 'Labels On'))
+enable_labels_radio.set_active(1 if params.get('ENABLE_LABELS', False) else 0)
 
 # Slider and textbox parameters
 slider_width = 0.35
@@ -1285,6 +1461,14 @@ def update_direction(label):
     update_plot(params)
     save_parameters(params)
 
+def update_enable_labels(label):
+    """Toggle hover labels on/off."""
+    if suppress_callbacks:
+        return
+    params['ENABLE_LABELS'] = label == 'Labels On'
+    update_plot(params)
+    save_parameters(params)
+
 def apply_params_to_ui(new_params):
     """Apply newly loaded params to sliders/textboxes and refresh plot."""
     global suppress_callbacks
@@ -1301,9 +1485,10 @@ def apply_params_to_ui(new_params):
     color_filter_radio.set_active(
         filter_value_to_index.get(params.get('COLOR_FILTER', 'none').lower(), 0)
     )
-    dpi = fig_plot.get_dpi()
-    size_in = params.get('FIG_SIZE_PX', default_params['FIG_SIZE_PX']) / dpi
-    fig_plot.set_size_inches(size_in, size_in, forward=True)
+    enable_labels_radio.set_active(1 if params.get('ENABLE_LABELS', False) else 0)
+    # dpi = fig_plot.get_dpi()
+    # size_in = params.get('FIG_SIZE_PX', default_params['FIG_SIZE_PX']) / dpi
+    # fig_plot.set_size_inches(size_in, size_in, forward=True)
     suppress_callbacks = False
     update_plot(params)
 
@@ -1326,6 +1511,7 @@ for name, textbox in text_boxes.items():
 # colormap_radio.on_clicked(update_colormap)
 reverse_radio.on_clicked(update_direction)
 color_filter_radio.on_clicked(update_color_filter)
+enable_labels_radio.on_clicked(update_enable_labels)
 
 # Export button callback
 def on_export_button_clicked(event):
@@ -1396,7 +1582,7 @@ try:
     poll_timer.add_callback(poll_params_queue)
     poll_timer.start()
     # Show controls window first, then the main figure
-    # fig_controls.show()
+    fig_controls.show()
     fig_plot.show()
     plt.show()
 except KeyboardInterrupt:
