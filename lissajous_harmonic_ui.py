@@ -54,6 +54,7 @@ default_params = {
     'ANIMATION_FRAMES': 60,  # Number of frames in animation
     'WAVE_WIDTH': 0.15,  # Width of the brightness wave (0-1, fraction of curve)
     'WAVE_BRIGHTNESS': 1.5,  # Brightness multiplier at wave peak
+    'GLOBAL_ALPHA': 1.0,  # Global alpha multiplier for all colors (0-1)
     # Output generation settings
     'ICON_SIZES_PX': [16, 32, 64, 96, 128, 256, 512],
     'FAVICON_SIZES_PX': [16, 32, 48],
@@ -582,6 +583,10 @@ def update_plot(params, wave_position=None):
     # Optional per-segment z-order layering
     z_orders = build_segment_zorders(len(segs), params.get('Z_ORDER_SEGMENTS'))
     
+    # Get global alpha multiplier
+    global_alpha = params.get('GLOBAL_ALPHA', default_params['GLOBAL_ALPHA'])
+    global_alpha = max(0.0, min(1.0, float(global_alpha)))
+    
     # If wave brightness is applied, we need to use colors directly instead of colormap
     if wave_brightness_mult is not None:
         # Get base colors from colormap
@@ -589,6 +594,8 @@ def update_plot(params, wave_position=None):
         # Apply brightness modulation
         brightened_colors = base_colors.copy()
         brightened_colors[:, :3] = np.clip(base_colors[:, :3] * wave_brightness_mult[:, np.newaxis], 0, 1)
+        # Apply global alpha
+        brightened_colors[:, 3] = brightened_colors[:, 3] * global_alpha
         
         if z_orders is None:
             lc = LineCollection(
@@ -615,12 +622,16 @@ def update_plot(params, wave_position=None):
                 ax.add_collection(lc)
     else:
         # Standard colormap-based rendering
+        # Get colors from colormap and apply global alpha
+        base_colors = cmap(c)
+        if global_alpha < 1.0:
+            base_colors = base_colors.copy()
+            base_colors[:, 3] = base_colors[:, 3] * global_alpha
+        
         if z_orders is None:
             lc = LineCollection(
                 segs,
-                cmap=cmap,
-                norm=color_norm,
-                array=c,
+                colors=base_colors,
                 linewidths=linewidths,
                 capstyle="round",
             )
@@ -634,9 +645,7 @@ def update_plot(params, wave_position=None):
                     continue
                 lc = LineCollection(
                     segs[mask],
-                    cmap=cmap,
-                    norm=color_norm,
-                    array=c[mask],
+                    colors=base_colors[mask],
                     linewidths=linewidths[mask],
                     capstyle="round",
                 )
@@ -934,10 +943,16 @@ def _generate_plot_on_axis(target_ax, params, wave_position=None):
     # Z-order handling
     z_orders = build_segment_zorders(len(segs), params.get('Z_ORDER_SEGMENTS'))
     
+    # Get global alpha multiplier
+    global_alpha = params.get('GLOBAL_ALPHA', default_params['GLOBAL_ALPHA'])
+    global_alpha = max(0.0, min(1.0, float(global_alpha)))
+    
     if wave_brightness_mult is not None:
         base_colors = cmap(c)
         brightened_colors = base_colors.copy()
         brightened_colors[:, :3] = np.clip(base_colors[:, :3] * wave_brightness_mult[:, np.newaxis], 0, 1)
+        # Apply global alpha
+        brightened_colors[:, 3] = brightened_colors[:, 3] * global_alpha
         
         if z_orders is None:
             lc = LineCollection(segs, colors=brightened_colors, linewidths=linewidths, capstyle="round")
@@ -952,8 +967,14 @@ def _generate_plot_on_axis(target_ax, params, wave_position=None):
                 lc.set_zorder(z_val)
                 target_ax.add_collection(lc)
     else:
+        # Get colors from colormap and apply global alpha
+        base_colors = cmap(c)
+        if global_alpha < 1.0:
+            base_colors = base_colors.copy()
+            base_colors[:, 3] = base_colors[:, 3] * global_alpha
+        
         if z_orders is None:
-            lc = LineCollection(segs, cmap=cmap, norm=color_norm, array=c, linewidths=linewidths, capstyle="round")
+            lc = LineCollection(segs, colors=base_colors, linewidths=linewidths, capstyle="round")
             target_ax.add_collection(lc)
         else:
             unique_z = np.unique(z_orders)
@@ -961,7 +982,7 @@ def _generate_plot_on_axis(target_ax, params, wave_position=None):
                 mask = z_orders == z_val
                 if not np.any(mask):
                     continue
-                lc = LineCollection(segs[mask], cmap=cmap, norm=color_norm, array=c[mask], linewidths=linewidths[mask], capstyle="round")
+                lc = LineCollection(segs[mask], colors=base_colors[mask], linewidths=linewidths[mask], capstyle="round")
                 lc.set_zorder(z_val)
                 target_ax.add_collection(lc)
     
