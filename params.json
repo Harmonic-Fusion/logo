@@ -6,9 +6,9 @@
     -0.2,
     0.9
   ],
-  "N_SAMPLES": 10000.0,
+  "N_SAMPLES": 1000.0,
   "GLOBAL_ALPHA": 1.0,
-  "SAMPLE_MULTIPLIER": 0.1,
+  "SAMPLE_MULTIPLIER": 1.0,
   "CLIP_START": 0.0,
   "CLIP_END": 0.9,
   "ROTATION_ANGLE": -90.0,

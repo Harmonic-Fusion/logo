@@ -603,6 +603,8 @@ def update_plot(params, wave_position=None):
                 colors=brightened_colors,
                 linewidths=linewidths,
                 capstyle="round",
+                joinstyle="round",
+                antialiased=True,
             )
             ax.add_collection(lc)
         else:
@@ -617,6 +619,8 @@ def update_plot(params, wave_position=None):
                     colors=brightened_colors[mask],
                     linewidths=linewidths[mask],
                     capstyle="round",
+                    joinstyle="round",
+                    antialiased=True,
                 )
                 lc.set_zorder(z_val)
                 ax.add_collection(lc)
@@ -634,6 +638,8 @@ def update_plot(params, wave_position=None):
                 colors=base_colors,
                 linewidths=linewidths,
                 capstyle="round",
+                joinstyle="round",
+                antialiased=True,
             )
             ax.add_collection(lc)
         else:
@@ -648,6 +654,8 @@ def update_plot(params, wave_position=None):
                     colors=base_colors[mask],
                     linewidths=linewidths[mask],
                     capstyle="round",
+                    joinstyle="round",
+                    antialiased=True,
                 )
                 lc.set_zorder(z_val)
                 ax.add_collection(lc)
@@ -955,7 +963,7 @@ def _generate_plot_on_axis(target_ax, params, wave_position=None):
         brightened_colors[:, 3] = brightened_colors[:, 3] * global_alpha
         
         if z_orders is None:
-            lc = LineCollection(segs, colors=brightened_colors, linewidths=linewidths, capstyle="round")
+            lc = LineCollection(segs, colors=brightened_colors, linewidths=linewidths, capstyle="round", joinstyle="round", antialiased=True)
             target_ax.add_collection(lc)
         else:
             unique_z = np.unique(z_orders)
@@ -963,7 +971,7 @@ def _generate_plot_on_axis(target_ax, params, wave_position=None):
                 mask = z_orders == z_val
                 if not np.any(mask):
                     continue
-                lc = LineCollection(segs[mask], colors=brightened_colors[mask], linewidths=linewidths[mask], capstyle="round")
+                lc = LineCollection(segs[mask], colors=brightened_colors[mask], linewidths=linewidths[mask], capstyle="round", joinstyle="round", antialiased=True)
                 lc.set_zorder(z_val)
                 target_ax.add_collection(lc)
     else:
@@ -974,7 +982,7 @@ def _generate_plot_on_axis(target_ax, params, wave_position=None):
             base_colors[:, 3] = base_colors[:, 3] * global_alpha
         
         if z_orders is None:
-            lc = LineCollection(segs, colors=base_colors, linewidths=linewidths, capstyle="round")
+            lc = LineCollection(segs, colors=base_colors, linewidths=linewidths, capstyle="round", joinstyle="round", antialiased=True)
             target_ax.add_collection(lc)
         else:
             unique_z = np.unique(z_orders)
@@ -982,7 +990,7 @@ def _generate_plot_on_axis(target_ax, params, wave_position=None):
                 mask = z_orders == z_val
                 if not np.any(mask):
                     continue
-                lc = LineCollection(segs[mask], colors=base_colors[mask], linewidths=linewidths[mask], capstyle="round")
+                lc = LineCollection(segs[mask], colors=base_colors[mask], linewidths=linewidths[mask], capstyle="round", joinstyle="round", antialiased=True)
                 lc.set_zorder(z_val)
                 target_ax.add_collection(lc)
     
@@ -1031,7 +1039,7 @@ def export_animation_to_gif(params):
 params = load_parameters()
 
 # Create main plot figure using pixel size (square)
-_fig_dpi = 200
+_fig_dpi = 300
 fig_size_px = params.get('FIG_SIZE_PX', default_params['FIG_SIZE_PX'])
 fig_plot = plt.figure("Lissajous Curve",
                      figsize=(fig_size_px / _fig_dpi, fig_size_px / _fig_dpi),
