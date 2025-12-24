@@ -354,7 +354,7 @@ def build_point_zorders(
     
     print(f"Z-order interpolation complete: min={z_orders.min():.3f}, max={z_orders.max():.3f}")
 
-    return z_orders
+    return z_orders.round(2)
 
 
 # ============================================================================
