@@ -2,8 +2,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_agg import FigureCanvasAgg
-from matplotlib.widgets import Slider, TextBox, RadioButtons, Button
-from matplotlib.colors import LinearSegmentedColormap, Normalize
+from matplotlib.colors import LinearSegmentedColormap
 from scipy.interpolate import interp1d # type: ignore
 import json
 import os
@@ -11,6 +10,7 @@ import queue
 import threading
 import time
 import io
+import argparse
 from PIL import Image
 import imageio # type: ignore
 from typing import Dict, List, Tuple, Optional, Any, Union
@@ -26,18 +26,6 @@ WATCH_INTERVAL_MS = int(WATCH_INTERVAL_SEC * 1000)
 OUTPUT_DIR = 'renders'
 OUTPUT_BASENAME = 'lissajous'
 
-colormaps = ['winter', 'viridis', 'plasma', 'inferno', 'magma', 'coolwarm', 
-             'rainbow', 'turbo', 'jet', 'hot', 'cool', 'spring', 'summer', 'autumn']
-
-color_filter_options = [
-    ('None', 'none'),
-    ('Grayscale', 'grayscale'),
-    ('Deuteranopia', 'deuteranopia'),
-    ('Protanopia', 'protanopia'),
-    ('Tritanopia', 'tritanopia'),
-]
-filter_label_to_value = {label: value for label, value in color_filter_options}
-filter_value_to_index = {value: idx for idx, (_, value) in enumerate(color_filter_options)}
 
 COLOR_FILTER_MATRICES = {
     'protanopia': np.array([
@@ -117,28 +105,13 @@ class LissajousParams(BaseModel):
 
 class UIState:
     """Holds the mutable UI state and references to avoid globals."""
-    def __init__(self, params: LissajousParams):
+    def __init__(self, params: LissajousParams, save_gif: bool = False):
         self.params = params
         self.fig_plot: Figure = None # type: ignore
         self.ax: plt.Axes = None # type: ignore
-        self.fig_controls: Figure = None # type: ignore
-        self.control_panel: plt.Axes = None # type: ignore
-        self.sliders: Dict[str, Slider] = {}
-        self.text_boxes: Dict[str, TextBox] = {}
-        self.hover_annotation: Optional[Any] = None
-        self.point_data: Dict[str, Optional[np.ndarray]] = {
-            'x': None, 'y': None, 'colors': None,
-            'z_orders': None, 'positions': None
-        }
-        self.suppress_callbacks = False
         self.params_reload_queue: queue.Queue = queue.Queue()
         self.params_watcher_stop = threading.Event()
-
-        # UI Elements references to keep them alive
-        self.reverse_radio: RadioButtons = None # type: ignore
-        self.color_filter_radio: RadioButtons = None # type: ignore
-        self.enable_labels_radio: RadioButtons = None # type: ignore
-        self.export_button: Button = None # type: ignore
+        self.save_gif = save_gif
 
 # ============================================================================
 # COLOR HELPERS
@@ -394,15 +367,6 @@ def update_plot(state: UIState, wave_position=None):
 
     z_orders = build_point_zorders(len(x_clipped), params.Z_ORDER_SEGMENTS, params)
 
-    if params.ENABLE_LABELS:
-        state.point_data.update({
-            'x': x_clipped, 'y': y_clipped, 'colors': final_colors,
-            'z_orders': z_orders if z_orders is not None else np.zeros(len(x_clipped)),
-            'positions': position_clipped
-        })
-    else:
-        state.point_data.update({k: None for k in state.point_data})
-
     if z_orders is None:
         ax.scatter(x_clipped, y_clipped, c=final_colors, s=marker_sizes, edgecolors='none', antialiased=True)
     else:
@@ -595,128 +559,28 @@ def export_animation_to_gif(params: LissajousParams):
     print(f"Animation exported successfully!")
 
 # ============================================================================
-# UI INTERACTION HANDLERS
+# PARAMETER UPDATE HANDLERS
 # ============================================================================
 
-def on_hover(event, state: UIState):
-    """Handle mouse hover events to show point information labels."""
-    ax = state.ax
-    if ax is None or event.inaxes != ax or not state.params.ENABLE_LABELS:
-        if state.hover_annotation is not None:
-            state.hover_annotation.set_visible(False)
-            if ax is not None: ax.figure.canvas.draw_idle()
-        return
-    
-    pd = state.point_data
-    if pd['x'] is None or pd['y'] is None or pd['colors'] is None or pd['positions'] is None or event.xdata is None or event.ydata is None:
-        return
-    
-    distances = np.sqrt((pd['x'] - event.xdata)**2 + (pd['y'] - event.ydata)**2)
-    threshold = state.params.AXIS_LIMIT * 2 * 0.02
-    min_idx = np.argmin(distances)
-
-    if distances[min_idx] > threshold:
-        if state.hover_annotation is not None:
-            state.hover_annotation.set_visible(False)
-            ax.figure.canvas.draw_idle()
-        return
-    
-    x_val, y_val = pd['x'][min_idx], pd['y'][min_idx]
-    c_rgba = pd['colors'][min_idx]
-    c_hex = '#{:02x}{:02x}{:02x}'.format(int(c_rgba[0]*255), int(c_rgba[1]*255), int(c_rgba[2]*255))
-
-    label_text = (f"Position: {pd['positions'][min_idx]:.2%}\n"
-                  f"Color: {c_hex}\n"
-                  f"RGBA: ({c_rgba[0]:.3f}, {c_rgba[1]:.3f}, {c_rgba[2]:.3f}, {c_rgba[3]:.3f})\n"
-                  f"Z-order: {pd['z_orders'][min_idx]:.3f}" if pd['z_orders'] is not None else ""
-        f"X: {x_val:.4f}\n"
-                  f"Y: {y_val:.4f}")
-
-    if state.hover_annotation is None:
-        state.hover_annotation = ax.annotate(label_text, xy=(x_val, y_val), xytext=(10, 10), textcoords='offset points',
-            bbox=dict(boxstyle='round,pad=0.5', facecolor='white', alpha=0.9, edgecolor='black'),
-                                             fontsize=8, zorder=1000)
-    else:
-        state.hover_annotation.xy = (x_val, y_val)
-        state.hover_annotation.set_text(label_text)
-        state.hover_annotation.set_visible(True)
-    ax.figure.canvas.draw_idle()
-
-def update_from_slider(name, val, state: UIState):
-    if state.suppress_callbacks: return
-
-    if name in ['CYCLES_START', 'CYCLES_END']:
-        start = state.sliders['CYCLES_START'].val
-        end = state.sliders['CYCLES_END'].val
-        state.params.CYCLES = [start, end]
-    else:
-        setattr(state.params, name, state.sliders[name].val)
-
-    val_to_set = getattr(state.params, name) if name not in ['CYCLES_START', 'CYCLES_END'] else (state.params.CYCLES[0] if name == 'CYCLES_START' else state.params.CYCLES[1])
-    set_textbox_value(state, name, val_to_set)
-
-    if name == 'FIG_SIZE_PX':
-        if state.fig_plot:
-            dpi = state.fig_plot.get_dpi()
-            size_in = state.params.FIG_SIZE_PX / dpi
-            state.fig_plot.set_size_inches(size_in, size_in, forward=True)
-
-    update_plot(state)
-    save_parameters(state.params)
-
-def update_from_textbox(name, text, state: UIState):
-    if state.suppress_callbacks: return
-    try:
-        value = float(text)
-        slider = state.sliders[name]
-        value = max(slider.valmin, min(slider.valmax, value))
-
-        if name == 'CYCLES_START': state.params.CYCLES[0] = value
-        elif name == 'CYCLES_END': state.params.CYCLES[1] = value
-        else: setattr(state.params, name, value)
-
-        slider.set_val(value)
-        if name == 'FIG_SIZE_PX':
-            if state.fig_plot:
-                dpi = state.fig_plot.get_dpi()
-                size_in = state.params.FIG_SIZE_PX / dpi
-                state.fig_plot.set_size_inches(size_in, size_in, forward=True)
-        update_plot(state)
-        save_parameters(state.params)
-    except ValueError:
-        val_to_revert = getattr(state.params, name) if name not in ['CYCLES_START', 'CYCLES_END'] else (state.params.CYCLES[0] if name == 'CYCLES_START' else state.params.CYCLES[1])
-        set_textbox_value(state, name, val_to_revert)
-
-def set_textbox_value(state: UIState, name, value):
-    tb = state.text_boxes[name]
-    if name in ['A', 'B', 'N_SAMPLES', 'ROTATION_ANGLE', 'FIG_SIZE_PX']: tb.set_val(str(int(value)))
-    elif name in ['CYCLES_START', 'CYCLES_END', 'MIN_LINEWIDTH', 'MAX_LINEWIDTH', 'LINEWIDTH_EXPONENT', 'WEIGHT_SIN_FREQ', 'WEIGHT_COS_FREQ']: tb.set_val(f"{value:.2f}")
-    elif name == 'DELTA': tb.set_val(f"{value:.4f}")
-    else: tb.set_val(f"{value:.3f}")
-
 def apply_params_to_ui(state: UIState, new_params: LissajousParams):
-    state.suppress_callbacks = True
+    """Update the plot with new parameters from file."""
     state.params = new_params
-    for name, slider in state.sliders.items():
-        if name == 'CYCLES_START': slider.set_val(new_params.CYCLES[0])
-        elif name == 'CYCLES_END': slider.set_val(new_params.CYCLES[1])
-        elif hasattr(new_params, name): slider.set_val(getattr(new_params, name))
-
-    for name in state.text_boxes:
-        val = getattr(new_params, name) if name not in ['CYCLES_START', 'CYCLES_END'] else (new_params.CYCLES[0] if name == 'CYCLES_START' else new_params.CYCLES[1])
-        set_textbox_value(state, name, val)
-
-    if state.reverse_radio: state.reverse_radio.set_active(1 if new_params.DRAW_REVERSE else 0)
-    if state.color_filter_radio: state.color_filter_radio.set_active(filter_value_to_index.get(new_params.COLOR_FILTER.lower(), 0))
-    if state.enable_labels_radio: state.enable_labels_radio.set_active(1 if new_params.ENABLE_LABELS else 0)
-    state.suppress_callbacks = False
+    if state.fig_plot:
+        dpi = state.fig_plot.get_dpi()
+        size_in = new_params.FIG_SIZE_PX / dpi
+        state.fig_plot.set_size_inches(size_in, size_in, forward=True)
     update_plot(state)
+    
+    # Export GIF if requested when parameters are updated from file
+    if state.save_gif:
+        export_animation_to_gif(new_params)
 
 # ============================================================================
 # UI CREATION
 # ============================================================================
 
 def create_ui(state: UIState):
+    """Create the plot figure."""
     params = state.params
     dpi = 300
     fig_size_px = params.FIG_SIZE_PX
@@ -727,114 +591,6 @@ def create_ui(state: UIState):
     state.ax.set_facecolor(bg_color)
 
     update_plot(state)
-    state.fig_plot.canvas.mpl_connect('motion_notify_event', lambda e: on_hover(e, state))
-
-    state.fig_controls = plt.figure("Controls", figsize=(10, 20))
-    state.control_panel = state.fig_controls.add_subplot(111)
-    state.control_panel.axis('off')
-
-    # Radios
-    rax = plt.axes((0.05, 0.95, 0.15, 0.03), figure=state.fig_controls)
-    state.reverse_radio = RadioButtons(rax, ('Forward', 'Reverse'))
-    state.reverse_radio.set_active(1 if params.DRAW_REVERSE else 0)
-    def on_reverse_clicked(L):
-        if not state.suppress_callbacks:
-            params.DRAW_REVERSE = (L == 'Reverse')
-            update_plot(state)
-    save_parameters(params)
-    state.reverse_radio.on_clicked(on_reverse_clicked)
-
-    cfax = plt.axes((0.05, 0.90, 0.18, 0.04), figure=state.fig_controls)
-    state.color_filter_radio = RadioButtons(cfax, [label for label, _ in color_filter_options])
-    state.color_filter_radio.set_active(filter_value_to_index.get(params.COLOR_FILTER.lower(), 0))
-    def on_filter_clicked(L):
-        if not state.suppress_callbacks:
-            params.COLOR_FILTER = filter_label_to_value.get(L, 'none')
-            update_plot(state)
-    save_parameters(params)
-    state.color_filter_radio.on_clicked(on_filter_clicked)
-
-    elax = plt.axes((0.05, 0.85, 0.15, 0.03), figure=state.fig_controls)
-    state.enable_labels_radio = RadioButtons(elax, ('Labels Off', 'Labels On'))
-    state.enable_labels_radio.set_active(1 if params.ENABLE_LABELS else 0)
-    def on_labels_clicked(L):
-        if not state.suppress_callbacks:
-            params.ENABLE_LABELS = (L == 'Labels On')
-            update_plot(state)
-    save_parameters(params)
-    state.enable_labels_radio.on_clicked(on_labels_clicked)
-
-    # Sliders and Textboxes
-    row_count = [0.0]
-    top_start = 0.98
-    spacing = 0.025
-
-    def add_row(name, label, vmin, vmax, vinit, fmt='%.2f', tfmt='%.3f'):
-        y = top_start - row_count[0] * spacing
-        s_ax = plt.axes([0.25, y, 0.35, 0.015], figure=state.fig_controls)
-        slider = Slider(s_ax, label, vmin, vmax, valinit=vinit, valfmt=fmt)
-        state.sliders[name] = slider
-
-        t_ax = plt.axes([0.62, y, 0.12, 0.02], figure=state.fig_controls)
-        t_init = str(int(vinit)) if tfmt == '%.0f' else (tfmt % vinit)
-        textbox = TextBox(t_ax, '', initial=t_init)
-        state.text_boxes[name] = textbox
-
-        slider.on_changed(lambda v: update_from_slider(name, v, state))
-        textbox.on_submit(lambda t: update_from_textbox(name, t, state))
-        row_count[0] += 1
-
-    state.control_panel.text(0.5, top_start, 'LISSAJOUS CURVE', ha='center', fontsize=11, fontweight='bold', transform=state.control_panel.transAxes)
-    row_count[0] += 1.5
-    add_row('A', 'A (freq x)', 1, 10, params.A, '%.0f', '%.1f')
-    add_row('B', 'B (freq y)', 1, 10, params.B, '%.0f', '%.1f')
-    add_row('DELTA', 'Delta (phase)', 0, 2*np.pi, params.DELTA, '%.2f', '%.4f')
-    add_row('CYCLES_START', 'Cycles start', -0.1, 1.1, params.CYCLES[0], '%.2f', '%.3f')
-    add_row('CYCLES_END', 'Cycles end', -0.1, 1.1, params.CYCLES[1], '%.2f', '%.3f')
-
-    row_count[0] += 0.5
-    state.control_panel.text(0.5, top_start - row_count[0] * spacing, 'SAMPLING & ROTATION', ha='center', fontsize=11, fontweight='bold', transform=state.control_panel.transAxes)
-    row_count[0] += 1.5
-    add_row('N_SAMPLES', 'Samples', 1000, 10000, params.N_SAMPLES, '%.0f', '%.0f')
-    add_row('ROTATION_ANGLE', 'Rotation (°)', -180, 180, params.ROTATION_ANGLE, '%.0f', '%.1f')
-
-    row_count[0] += 0.5
-    state.control_panel.text(0.5, top_start - row_count[0] * spacing, 'LINE WIDTH', ha='center', fontsize=11, fontweight='bold', transform=state.control_panel.transAxes)
-    row_count[0] += 1.5
-    add_row('MIN_LINEWIDTH', 'Min width', 1, 20, params.MIN_LINEWIDTH, '%.1f', '%.2f')
-    add_row('MAX_LINEWIDTH', 'Max width', 10, 50, params.MAX_LINEWIDTH, '%.1f', '%.2f')
-    add_row('LINEWIDTH_EXPONENT', 'Exponent', 1, 8, params.LINEWIDTH_EXPONENT, '%.1f', '%.2f')
-
-    row_count[0] += 0.5
-    state.control_panel.text(0.5, top_start - row_count[0] * spacing, 'WEIGHT PARAMETERS', ha='center', fontsize=11, fontweight='bold', transform=state.control_panel.transAxes)
-    row_count[0] += 1.5
-    add_row('WEIGHT_BASE_OFFSET', 'Base offset', 0, 1, params.WEIGHT_BASE_OFFSET)
-    add_row('WEIGHT_AMPLITUDE', 'Amplitude', 0, 1, params.WEIGHT_AMPLITUDE)
-    add_row('WEIGHT_SIN_FREQ', 'Sin frequency', 0, 10, params.WEIGHT_SIN_FREQ, '%.1f', '%.2f')
-    add_row('WEIGHT_SIN_PHASE', 'Sin phase', -np.pi, np.pi, params.WEIGHT_SIN_PHASE)
-    add_row('WEIGHT_COS_FREQ', 'Cos frequency', 0, 10, params.WEIGHT_COS_FREQ, '%.1f', '%.2f')
-    add_row('WEIGHT_COS_PHASE', 'Cos phase', -np.pi, np.pi, params.WEIGHT_COS_PHASE)
-    add_row('WEIGHT_X_BLEND_MIN', 'X blend min', 0, 1, params.WEIGHT_X_BLEND_MIN)
-    add_row('WEIGHT_X_BLEND_MAX', 'X blend max', 0, 1, params.WEIGHT_X_BLEND_MAX)
-
-    row_count[0] += 0.5
-    state.control_panel.text(0.5, top_start - row_count[0] * spacing, 'DISPLAY', ha='center', fontsize=11, fontweight='bold', transform=state.control_panel.transAxes)
-    row_count[0] += 1.5
-    add_row('AXIS_LIMIT', 'Axis limit', 0.5, 2.0, params.AXIS_LIMIT)
-    add_row('FIG_SIZE_PX', 'Size (px)', 200, 2000, params.FIG_SIZE_PX, '%.0f', '%.0f')
-
-    row_count[0] += 0.5
-    state.control_panel.text(0.5, top_start - row_count[0] * spacing, 'ANIMATION', ha='center', fontsize=11, fontweight='bold', transform=state.control_panel.transAxes)
-    row_count[0] += 1.5
-    add_row('ANIMATION_SPEED', 'Speed', 0.1, 5.0, params.ANIMATION_SPEED, '%.2f', '%.2f')
-    add_row('ANIMATION_FRAMES', 'Frames', 10, 200, params.ANIMATION_FRAMES, '%.0f', '%.0f')
-    add_row('WAVE_WIDTH', 'Wave width', 0.05, 0.5, params.WAVE_WIDTH, '%.2f', '%.3f')
-    add_row('WAVE_BRIGHTNESS', 'Wave brightness', 1.0, 3.0, params.WAVE_BRIGHTNESS, '%.2f', '%.2f')
-
-    row_count[0] += 1.5
-    e_ax = plt.axes((0.25, top_start - row_count[0] * spacing - 0.02, 0.5, 0.04), figure=state.fig_controls)
-    state.export_button = Button(e_ax, 'Export Animation to GIF', color='lightblue', hovercolor='lightcyan')
-    state.export_button.on_clicked(lambda e: export_animation_to_gif(params))
 
 # ============================================================================
 # PARAMS FILE WATCHER
@@ -866,11 +622,15 @@ def poll_params_queue(state: UIState):
 # MAIN ENTRY POINT
 # ============================================================================
 
-def main():
+def main(save_gif: bool = False):
     params = load_parameters()
-    state = UIState(params)
+    state = UIState(params, save_gif=save_gif)
 
     create_ui(state)
+    
+    # Export GIF on initial load if requested
+    if save_gif:
+        export_animation_to_gif(params)
 
     # Start watcher
     watcher = threading.Thread(target=watch_params_file, args=(state,), daemon=True)
@@ -884,15 +644,18 @@ def main():
 
         state.fig_plot.canvas.mpl_connect('close_event', lambda e: state.params_watcher_stop.set())
 
-    if state.fig_controls:
-        state.fig_controls.show()
     if state.fig_plot:
         state.fig_plot.show()
     plt.show()
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description='Lissajous Curve Generator')
+    parser.add_argument('--save-gif', action='store_true', 
+                       help='Export animation to GIF after loading/updating parameters')
+    args = parser.parse_args()
+    
     try:
-        main()
+        main(save_gif=args.save_gif)
     except KeyboardInterrupt:
-            print("Exiting...")
-            plt.close("all")
+        print("Exiting...")
+        plt.close("all")
