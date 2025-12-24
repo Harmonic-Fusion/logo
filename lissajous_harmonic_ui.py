@@ -13,66 +13,22 @@ import time
 import io
 from PIL import Image
 import imageio # type: ignore
-from typing import Dict, List, Tuple
+from typing import Dict, List, Tuple, Optional, Any, Union
+from pydantic import BaseModel, Field
 
 # ============================================================================
-# DEFAULT PARAMETERS
+# CONSTANTS & CONFIGURATION
 # ============================================================================
 
-default_params = {
-    'A': 2,
-    'B': 3,
-    'DELTA': np.pi / 4,
-    'CYCLES': [0.0, 1.1],
-    'N_SAMPLES': 6000,
-    'SAMPLE_MULTIPLIER': 2.0,
-    'CLIP_START': 0.0,
-    'CLIP_END': 1.0,
-    'ROTATION_ANGLE': -90,
-    'COLORMAP': 'winter',
-    'COLOR_FILTER': 'none',  # Post-processing filter for colors
-    'DRAW_REVERSE': False,
-    'CRAYONS': {},  # Named color references usable inside CUSTOM_COLORS
-    'CUSTOM_COLORS': None,  # If set, use custom colors; otherwise use COLORMAP
-    'FIG_SIZE_PX': 800,  # Square figure size in pixels
-    'MIN_LINEWIDTH': 4,
-    'MAX_LINEWIDTH': 30,
-    'LINEWIDTH_EXPONENT': 4,
-    'WEIGHT_BASE_OFFSET': 0.55,
-    'WEIGHT_AMPLITUDE': 0.45,
-    'WEIGHT_SIN_FREQ': 5,
-    'WEIGHT_SIN_PHASE': 0.2,
-    'WEIGHT_COS_FREQ': 2,
-    'WEIGHT_COS_PHASE': -0.7,
-    'WEIGHT_X_BLEND_MIN': 0.3,
-    'WEIGHT_X_BLEND_MAX': 0.7,
-    'AXIS_LIMIT': 1.1,
-    # Optional per-point z-order definition (list of {'position': float, 'z': float})
-    'Z_ORDER_SEGMENTS': None,
-    # Animation parameters
-    'ANIMATION_SPEED': 1.0,  # Speed multiplier (1.0 = normal speed)
-    'ANIMATION_FRAMES': 60,  # Number of frames in animation
-    'WAVE_WIDTH': 0.15,  # Width of the brightness wave (0-1, fraction of curve)
-    'WAVE_BRIGHTNESS': 1.5,  # Brightness multiplier at wave peak
-    'GLOBAL_ALPHA': 1.0,  # Global alpha multiplier for all colors (0-1)
-    'ENABLE_LABELS': False,  # Enable hover labels showing point information
-    # Output generation settings
-    'ICON_SIZES_PX': [16, 32, 64, 96, 128, 256, 512],
-    'FAVICON_SIZES_PX': [16, 32, 48],
-    'OUTPUT_BACKGROUNDS': {
-        'light': '#ffffff',
-        'dark': '#2D2C2B',
-        'transparent': None,
-        'white_on_black': '#000000',
-        'black_on_white': '#ffffff',
-    },
-}
+PARAMS_FILE = 'params.json'
+WATCH_INTERVAL_SEC = 1.0
+WATCH_INTERVAL_MS = int(WATCH_INTERVAL_SEC * 1000)
+OUTPUT_DIR = 'renders'
+OUTPUT_BASENAME = 'lissajous'
 
-# Available colormaps
-colormaps = ['winter', 'viridis', 'plasma', 'inferno', 'magma', 'coolwarm', 
+colormaps = ['winter', 'viridis', 'plasma', 'inferno', 'magma', 'coolwarm',
              'rainbow', 'turbo', 'jet', 'hot', 'cool', 'spring', 'summer', 'autumn']
 
-# Available color filters (label, value)
 color_filter_options = [
     ('None', 'none'),
     ('Grayscale', 'grayscale'),
@@ -83,42 +39,106 @@ color_filter_options = [
 filter_label_to_value = {label: value for label, value in color_filter_options}
 filter_value_to_index = {value: idx for idx, (_, value) in enumerate(color_filter_options)}
 
-# Parameter file path
-PARAMS_FILE = 'params.json'
-WATCH_INTERVAL_SEC = 1.0
-WATCH_INTERVAL_MS = int(WATCH_INTERVAL_SEC * 1000)
-suppress_callbacks = False
-params_watcher_stop = threading.Event()
-params_reload_queue: queue.Queue[dict] = queue.Queue()
-# Output render settings
-OUTPUT_DIR = 'renders'
-OUTPUT_BASENAME = 'lissajous'
-# Background color helper function (uses dark background from OUTPUT_BACKGROUNDS)
-def get_bg_color(params=None):
-    """Get background color from params OUTPUT_BACKGROUNDS or return default dark."""
-    if params is not None:
-        output_bg = params.get('OUTPUT_BACKGROUNDS', default_params['OUTPUT_BACKGROUNDS'])
-        return output_bg.get('dark', '#2D2C2B')
-    return default_params['OUTPUT_BACKGROUNDS'].get('dark', '#2D2C2B')
+COLOR_FILTER_MATRICES = {
+    'protanopia': np.array([
+        [0.56667, 0.43333, 0.0],
+        [0.55833, 0.44167, 0.0],
+        [0.0,      0.24167, 0.75833],
+    ]),
+    'deuteranopia': np.array([
+        [0.625, 0.375, 0.0],
+        [0.7,   0.3,   0.0],
+        [0.0,   0.3,   0.7],
+    ]),
+    'tritanopia': np.array([
+        [0.95,  0.05,   0.0],
+        [0.0,   0.43333,0.56667],
+        [0.0,   0.475,  0.525],
+    ]),
+}
 
-def resolve_background_color(bg_spec, params=None):
-    """Resolve background color specification to actual color or None for transparent.
-    
-    Args:
-        bg_spec: Background specification - can be:
-            - Hex color string (e.g., '#000000')
-            - 'transparent' - returns None
-            - None - returns None (for transparent)
-        params: Optional parameter dictionary (not currently used, kept for compatibility)
-    
-    Returns:
-        Hex color string or None for transparent
-    """
-    if bg_spec is None or bg_spec == 'transparent':
-        return None
-    else:
-        # Assume it's a hex color string
-        return bg_spec
+# ============================================================================
+# DATA MODELS
+# ============================================================================
+
+class ColorStop(BaseModel):
+    position: float
+    color: Union[str, List[float]]  # Support hex or RGB [0-1]
+    alpha: float = 1.0
+
+class ZOrderSegment(BaseModel):
+    position: float
+    z: float
+
+class LissajousParams(BaseModel):
+    A: float = 2.0
+    B: float = 3.0
+    DELTA: float = np.pi / 4
+    CYCLES: List[float] = [0.0, 1.1]
+    N_SAMPLES: int = 6000
+    SAMPLE_MULTIPLIER: float = 2.0
+    CLIP_START: float = 0.0
+    CLIP_END: float = 1.0
+    ROTATION_ANGLE: float = -90.0
+    COLORMAP: str = 'winter'
+    COLOR_FILTER: str = 'none'
+    DRAW_REVERSE: bool = False
+    CRAYONS: Dict[str, str] = Field(default_factory=dict)
+    CUSTOM_COLORS: Optional[List[ColorStop]] = None
+    FIG_SIZE_PX: int = 800
+    MIN_LINEWIDTH: float = 4.0
+    MAX_LINEWIDTH: float = 30.0
+    LINEWIDTH_EXPONENT: float = 4.0
+    WEIGHT_BASE_OFFSET: float = 0.55
+    WEIGHT_AMPLITUDE: float = 0.45
+    WEIGHT_SIN_FREQ: float = 5.0
+    WEIGHT_SIN_PHASE: float = 0.2
+    WEIGHT_COS_FREQ: float = 2.0
+    WEIGHT_COS_PHASE: float = -0.7
+    WEIGHT_X_BLEND_MIN: float = 0.3
+    WEIGHT_X_BLEND_MAX: float = 0.7
+    AXIS_LIMIT: float = 1.1
+    Z_ORDER_SEGMENTS: Optional[List[ZOrderSegment]] = None
+    ANIMATION_SPEED: float = 1.0
+    ANIMATION_FRAMES: int = 60
+    WAVE_WIDTH: float = 0.15
+    WAVE_BRIGHTNESS: float = 1.5
+    GLOBAL_ALPHA: float = 1.0
+    ENABLE_LABELS: bool = False
+    ICON_SIZES_PX: List[int] = [16, 32, 64, 96, 128, 256, 512]
+    FAVICON_SIZES_PX: List[int] = [16, 32, 48]
+    OUTPUT_BACKGROUNDS: Dict[str, Optional[str]] = {
+        'light': '#ffffff',
+        'dark': '#2D2C2B',
+        'transparent': None,
+        'white_on_black': '#000000',
+        'black_on_white': '#ffffff',
+    }
+
+class UIState:
+    """Holds the mutable UI state and references to avoid globals."""
+    def __init__(self, params: LissajousParams):
+        self.params = params
+        self.fig_plot: Figure = None # type: ignore
+        self.ax: plt.Axes = None # type: ignore
+        self.fig_controls: Figure = None # type: ignore
+        self.control_panel: plt.Axes = None # type: ignore
+        self.sliders: Dict[str, Slider] = {}
+        self.text_boxes: Dict[str, TextBox] = {}
+        self.hover_annotation: Optional[Any] = None
+        self.point_data: Dict[str, Optional[np.ndarray]] = {
+            'x': None, 'y': None, 'colors': None,
+            'z_orders': None, 'positions': None
+        }
+        self.suppress_callbacks = False
+        self.params_reload_queue: queue.Queue = queue.Queue()
+        self.params_watcher_stop = threading.Event()
+
+        # UI Elements references to keep them alive
+        self.reverse_radio: RadioButtons = None # type: ignore
+        self.color_filter_radio: RadioButtons = None # type: ignore
+        self.enable_labels_radio: RadioButtons = None # type: ignore
+        self.export_button: Button = None # type: ignore
 
 # ============================================================================
 # COLOR HELPERS
@@ -140,168 +160,22 @@ def resolve_color_reference(color, crayons):
         return crayons.get(key, color)
     return color
 
-def deep_copy_color_stops(stops):
-    """Deep copy color stops and convert colors to hex strings."""
-    if stops is None:
-        return None
-    result = []
-    for s in stops:
-        # Position
-        try:
-            pos = float(s.get('position', 0.0))
-        except (TypeError, ValueError):
-            pos = 0.0
-        pos = max(0.0, min(1.0, pos))
-
-        # Color
-        color = s.get('color', '#0000ff')
-        # Convert legacy RGB arrays to hex
-        if isinstance(color, list):
-            color = rgb_to_hex(color)
-        # Ensure it's a string (hex format)
-        elif not isinstance(color, str):
-            color = '#0000ff'  # Default to blue
-        # Optional alpha support (clamped 0-1)
-        try:
-            alpha = float(s.get('alpha', 1.0))
-        except (TypeError, ValueError):
-            alpha = 1.0
-        alpha = max(0.0, min(1.0, alpha))
-
-        result.append({'position': pos, 'color': color, 'alpha': alpha})
-    return result
-
-
-def deep_copy_z_segments(z_segments):
-    """Deep copy z-order segments while enforcing numeric fields."""
-    if z_segments is None:
-        return None
-    result = []
-    for seg in z_segments:
-        try:
-            pos = float(seg.get('position', 0.0))
-        except (TypeError, ValueError):
-            pos = 0.0
-        try:
-            z_val = float(seg.get('z', 0.0))
-        except (TypeError, ValueError):
-            z_val = 0.0
-        # Clamp position into [0, 1] to avoid surprises
-        pos = max(0.0, min(1.0, pos))
-        result.append({'position': pos, 'z': z_val})
-    return result
-
-# ============================================================================
-# PARAMETER PERSISTENCE
-# ============================================================================
-
-def normalize_cycles(params):
-    """Ensure cycles are stored as [start, end] list and provide helpers."""
-    cycles_value = params.get('CYCLES', default_params['CYCLES'])
-    if isinstance(cycles_value, (int, float, np.integer, np.floating)):
-        start_cycle, end_cycle = 0.0, float(cycles_value)
-    elif isinstance(cycles_value, (list, tuple)) and len(cycles_value) >= 2:
-        start_cycle, end_cycle = float(cycles_value[0]), float(cycles_value[1])
-    else:
-        start_cycle, end_cycle = default_params['CYCLES']
-    params['CYCLES'] = [start_cycle, end_cycle]
-    # Helper entries for UI controls (not persisted)
-    params['CYCLES_START'] = start_cycle
-    params['CYCLES_END'] = end_cycle
-    return params
-
-def save_parameters(params, filename=PARAMS_FILE):
-    """Save parameters to a JSON file."""
-    # Keep CYCLES normalized and avoid persisting helper keys
-    normalize_cycles(params)
-    # Convert numpy types to native Python types for JSON serialization
-    params_to_save = {}
-    for key, value in params.items():
-        if key in ['CYCLES_START', 'CYCLES_END']:
-            continue
-        if isinstance(value, (np.integer, np.floating)):
-            params_to_save[key] = float(value)
-        elif isinstance(value, np.ndarray):
-            params_to_save[key] = value.tolist()
-        elif key == 'CUSTOM_COLORS' and value is not None:
-            params_to_save[key] = deep_copy_color_stops(value)
-        elif key == 'Z_ORDER_SEGMENTS' and value is not None:
-            params_to_save[key] = deep_copy_z_segments(value)
-        else:
-            params_to_save[key] = value
-    
-    try:
-        with open(filename, 'w') as f:
-            json.dump(params_to_save, f, indent=2)
-    except Exception as e:
-        print(f"Error saving parameters: {e}")
-
-def load_parameters(filename=PARAMS_FILE):
-    """Load parameters from a JSON file, or return defaults if file doesn't exist."""
-    if not os.path.exists(filename):
-        print(f"Parameter file '{filename}' not found. Using default parameters.")
-        return normalize_cycles(default_params.copy())
-    
-    try:
-        with open(filename, 'r') as f:
-            loaded_params = json.load(f)
-        # Merge with defaults to ensure all keys exist
-        params = default_params.copy()
-        params.update(loaded_params)
-        # Convert legacy RGB arrays to hex strings if CUSTOM_COLORS exists
-        if 'CUSTOM_COLORS' in params and params['CUSTOM_COLORS'] is not None:
-            params['CUSTOM_COLORS'] = deep_copy_color_stops(params['CUSTOM_COLORS'])
-        # Normalize z-order segments if provided
-        if 'Z_ORDER_SEGMENTS' in params and params['Z_ORDER_SEGMENTS'] is not None:
-            params['Z_ORDER_SEGMENTS'] = deep_copy_z_segments(params['Z_ORDER_SEGMENTS'])
-        normalize_cycles(params)
-        print(f"Loaded parameters from '{filename}'")
-        return params
-    except Exception as e:
-        print(f"Error loading parameters from '{filename}': {e}, using defaults")
-        return normalize_cycles(default_params.copy())
-
-# ============================================================================
-# CUSTOM COLORMAP CREATION
-# ============================================================================
-
-def create_custom_colormap(color_stops, crayons=None, cyclical=True):
-    """
-    Create a custom colormap from color stops.
-    
-    Args:
-        color_stops: List of dicts with 'position' (0-1), 'color' (hex string),
-                     and optional 'alpha' (0-1)
-        crayons: Optional dict of named colors for CRAYONS.* references
-        cyclical: If True, ensure start and end colors match
-    
-    Returns:
-        LinearSegmentedColormap
-    """
+def create_custom_colormap(color_stops: List[ColorStop], crayons=None, cyclical=True):
+    """Create a custom colormap from color stops."""
     crayons = crayons or {}
-
-    # Resolve CRAYONS references and legacy RGB arrays without mutating inputs
     resolved_stops = []
-    for stop in color_stops:
-        color_value = resolve_color_reference(stop['color'], crayons)
+    for cs in color_stops:
+        color_value = resolve_color_reference(cs.color, crayons)
         if isinstance(color_value, list):
             color_value = rgb_to_hex(color_value)
-        alpha_val = stop.get('alpha', 1.0)
-        try:
-            alpha_val = float(alpha_val)
-        except (TypeError, ValueError):
-            alpha_val = 1.0
-        alpha_val = max(0.0, min(1.0, alpha_val))
-        resolved_stops.append({'position': stop['position'], 'color': color_value, 'alpha': alpha_val})
+        alpha_val = max(0.0, min(1.0, float(cs.alpha)))
+        resolved_stops.append({'position': cs.position, 'color': color_value, 'alpha': alpha_val})
 
-    # Sort by position
     sorted_stops = sorted(resolved_stops, key=lambda x: x['position'])
-    
-    # Ensure cyclical: keep user's last stop and append a small buffer
-    # plus a closing stop that returns to the first color.
+
     if cyclical and len(sorted_stops) > 0:
+        first_stop = sorted_stops[0]
         last_stop = sorted_stops[-1]
-        # Add a tiny buffer after the last custom stop so it is preserved
         if last_stop['position'] < 0.999999:
             buffer_pos = min(0.999999, last_stop['position'] + 1e-6)
             sorted_stops.append({
@@ -309,70 +183,34 @@ def create_custom_colormap(color_stops, crayons=None, cyclical=True):
                 'color': last_stop['color'],
                 'alpha': last_stop['alpha'],
             })
-        # Append the wraparound stop using the first color
         sorted_stops.append({
             'position': 1.0,
-            'color': sorted_stops[0]['color'],
-            'alpha': sorted_stops[0].get('alpha', 1.0),
+            'color': first_stop['color'],
+            'alpha': first_stop.get('alpha', 1.0),
         })
-    
-    # Create colormap - convert hex to RGB
+
     cdict: Dict[str, List[Tuple[float, float, float]]] = {'red': [], 'green': [], 'blue': [], 'alpha': []}
-    for stop in sorted_stops:
-        pos, color = stop['position'], stop['color']
-        alpha_val = max(0.0, min(1.0, stop.get('alpha', 1.0)))
-        # Handle both hex strings and legacy RGB arrays
-        if isinstance(color, str):
-            try:
-                rgb = hex_to_rgb(color)
-            except ValueError:
-                rgb = hex_to_rgb('#0000ff')
-        else:
-            # Legacy format - convert RGB [0-1] array
-            rgb = color if len(color) >= 3 else [0, 0, 1]
+    for sd in sorted_stops:
+        pos, color = sd['position'], sd['color']
+        alpha_val = sd['alpha']
+        try:
+            rgb = hex_to_rgb(color)
+        except ValueError:
+            rgb = hex_to_rgb('#0000ff')
         r, g, b = rgb[0], rgb[1], rgb[2]
         cdict['red'].append((pos, r, r))
         cdict['green'].append((pos, g, g))
         cdict['blue'].append((pos, b, b))
         cdict['alpha'].append((pos, alpha_val, alpha_val))
-    
+
     return LinearSegmentedColormap('custom', cdict)
 
-# ============================================================================
-# COLOR FILTERS
-# ============================================================================
-
-COLOR_FILTER_MATRICES = {
-    # Matrices approximate common color-vision deficiencies
-    'protanopia': np.array([
-        [0.56667, 0.43333, 0.0],
-        [0.55833, 0.44167, 0.0],
-        [0.0,      0.24167, 0.75833],
-    ]),
-    'deuteranopia': np.array([
-        [0.625, 0.375, 0.0],
-        [0.7,   0.3,   0.0],
-        [0.0,   0.3,   0.7],
-    ]),
-    'tritanopia': np.array([
-        [0.95,  0.05,   0.0],
-        [0.0,   0.43333,0.56667],
-        [0.0,   0.475,  0.525],
-    ]),
-}
-
 def apply_color_filter_to_cmap(cmap, filter_name):
-    """
-    Return a colormap with a color-vision filter applied.
-    
-    Args:
-        cmap: Matplotlib colormap instance
-        filter_name: One of the values from color_filter_options
-    """
+    """Return a colormap with a color-vision filter applied."""
     filter_key = (filter_name or 'none').lower()
     if filter_key == 'none':
         return cmap
-    
+
     colors = cmap(np.linspace(0, 1, 256))
     if filter_key == 'grayscale':
         luminance = np.dot(colors[:, :3], [0.299, 0.587, 0.114])
@@ -382,478 +220,271 @@ def apply_color_filter_to_cmap(cmap, filter_name):
         colors[:, :3] = np.clip(colors[:, :3] @ matrix.T, 0, 1)
     else:
         return cmap
-    
+
     return LinearSegmentedColormap.from_list(f"{cmap.name}_{filter_key}", colors)
 
+# ============================================================================
+# PARAMETER PERSISTENCE
+# ============================================================================
 
-def calculate_max_x_position(params):
-    """
-    Calculate the normalized position [0, 1] where x is maximum on the curve.
-    
-    Args:
-        params: Parameter dictionary
-    
-    Returns:
-        float: Normalized position where x is maximum, or None if calculation fails
-    """
+def save_parameters(params: LissajousParams, filename=PARAMS_FILE):
+    """Save parameters to a JSON file."""
     try:
-        # Generate uniform time array
-        cycles_value = params.get('CYCLES', default_params['CYCLES'])
-        if isinstance(cycles_value, (list, tuple)) and len(cycles_value) >= 2:
-            start_cycle, end_cycle = cycles_value[0], cycles_value[1]
-        else:
-            start_cycle, end_cycle = 0.0, float(cycles_value)
-        
-        # Use high resolution for accurate max finding
+        with open(filename, 'w') as f:
+            f.write(params.model_dump_json(indent=2))
+    except Exception as e:
+        print(f"Error saving parameters: {e}")
+
+def load_parameters(filename=PARAMS_FILE) -> LissajousParams:
+    """Load parameters from a JSON file, or return defaults."""
+    if not os.path.exists(filename):
+        print(f"Parameter file '{filename}' not found. Using default parameters.")
+        return LissajousParams()
+
+    try:
+        with open(filename, 'r') as f:
+            data = json.load(f)
+            return LissajousParams(**data)
+    except Exception as e:
+        print(f"Error loading parameters from '{filename}': {e}, using defaults")
+        return LissajousParams()
+
+# ============================================================================
+# CALCULATION HELPERS
+# ============================================================================
+
+def calculate_max_x_position(params: LissajousParams):
+    """Calculate the normalized position [0, 1] where x is maximum on the curve."""
+    try:
+        start_cycle, end_cycle = params.CYCLES[0], params.CYCLES[1]
         n_samples = 10000
         t = np.linspace(start_cycle * 2*np.pi, end_cycle * 2*np.pi, n_samples)
-        if params.get('DRAW_REVERSE'):
+        if params.DRAW_REVERSE:
             t = t[::-1]
-        
-        # Generate Lissajous curve
-        x = np.sin(params['A'] * t + params['DELTA'])
-        y = np.sin(params['B'] * t)
-        
-        # Apply rotation
-        if params['ROTATION_ANGLE'] != 0:
-            angle_rad = np.deg2rad(params['ROTATION_ANGLE'])
-            cos_a = np.cos(angle_rad)
-            sin_a = np.sin(angle_rad)
-            x_rotated = x * cos_a - y * sin_a
-            y_rotated = x * sin_a + y * cos_a
-            x, y = x_rotated, y_rotated
-        
-        # Normalized position based on time (uniform in parameter space)
+
+        x = np.sin(params.A * t + params.DELTA)
+        y = np.sin(params.B * t)
+
+        if params.ROTATION_ANGLE != 0:
+            angle_rad = np.deg2rad(params.ROTATION_ANGLE)
+            cos_a, sin_a = np.cos(angle_rad), np.sin(angle_rad)
+            x, y = x * cos_a - y * sin_a, x * sin_a + y * cos_a
+
         normalized_position = np.linspace(0, 1, n_samples)
-        
-        # Clip points to normalized position [CLIP_START, CLIP_END]
-        clip_start = params.get('CLIP_START', default_params['CLIP_START'])
-        clip_end = params.get('CLIP_END', default_params['CLIP_END'])
-        clip_mask = (normalized_position >= clip_start) & (normalized_position <= clip_end)
-        x_clipped = x[clip_mask]
-        position_clipped = normalized_position[clip_mask]
-        
-        # Find index where x is maximum
-        max_idx = np.argmax(x_clipped)
-        max_x_position = position_clipped[max_idx]
-        
-        return float(max_x_position)
+        clip_mask = (normalized_position >= params.CLIP_START) & (normalized_position <= params.CLIP_END)
+        x_clipped, pos_clipped = x[clip_mask], normalized_position[clip_mask]
+
+        return float(pos_clipped[np.argmax(x_clipped)])
     except Exception as e:
         print(f"Error calculating max x position: {e}")
         return None
 
-def build_point_zorders(num_points, z_segments, params=None):
-    """
-    Build per-point z-order array using smooth cubic interpolation between control points.
-    
-    Args:
-        num_points: Number of points in the curve
-        z_segments: List of dicts with 'position' (0-1) and 'z'
-        params: Optional parameter dictionary for calculating max x position
-    
-    Returns:
-        ndarray of z-order values (length num_points) or None if unused.
-    """
+def build_point_zorders(num_points, z_segments: Optional[List[ZOrderSegment]], params: LissajousParams):
+    """Build per-point z-order array using smooth cubic interpolation."""
     if not z_segments:
         return None
-    # Prepare sorted, clamped segments
-    cleaned = deep_copy_z_segments(z_segments)
-    cleaned = sorted(cleaned, key=lambda s: s['position'])
-    if not cleaned:
-        return None
-    
-    # If params provided and there's a segment near 0.261, try to calculate exact max x position
-    if params is not None:
-        max_x_pos = calculate_max_x_position(params)
-        if max_x_pos is not None:
-            # Find segment closest to 0.261 and update it to exact max x position
-            for seg in cleaned:
-                if abs(seg['position'] - 0.261) < 0.01:  # Within 1% of 0.261
-                    old_pos = seg['position']
-                    seg['position'] = max_x_pos
-                    print(f"Updated z-order position from {old_pos:.6f} to calculated max x position {max_x_pos:.6f}")
-                    # Re-sort after updating position
-                    cleaned = sorted(cleaned, key=lambda s: s['position'])
-                    break
-    
-    # Ensure coverage of [0, 1]
-    if cleaned[0]['position'] > 0.0:
-        cleaned.insert(0, {'position': 0.0, 'z': cleaned[0]['z']})
-    if cleaned[-1]['position'] < 1.0:
-        cleaned.append({'position': 1.0, 'z': cleaned[-1]['z']})
-    
-    # Final sort to ensure monotonicity
-    cleaned = sorted(cleaned, key=lambda s: s['position'])
-    positions = np.array([s['position'] for s in cleaned])
-    z_values = np.array([s['z'] for s in cleaned])
+
+    cleaned = sorted([s.model_copy() for s in z_segments], key=lambda s: s.position)
+
+    max_x_pos = calculate_max_x_position(params)
+    if max_x_pos is not None:
+        for seg in cleaned:
+            if abs(seg.position - 0.261) < 0.01:
+                seg.position = max_x_pos
+                cleaned = sorted(cleaned, key=lambda s: s.position)
+                break
+
+    if cleaned[0].position > 0.0:
+        cleaned.insert(0, ZOrderSegment(position=0.0, z=cleaned[0].z))
+    if cleaned[-1].position < 1.0:
+        cleaned.append(ZOrderSegment(position=1.0, z=cleaned[-1].z))
+
+    cleaned = sorted(cleaned, key=lambda s: s.position)
+    positions = np.array([s.position for s in cleaned])
+    z_values = np.array([s.z for s in cleaned])
     point_positions = np.linspace(0.0, 1.0, num_points, endpoint=True)
-    
-    # Use cubic interpolation for smoother z-order transitions
-    positions_sorted = positions
-    z_values_sorted = z_values
-    
-    # Use cubic interpolation for smooth transitions
-    if len(positions_sorted) >= 4:
-        # Cubic interpolation requires at least 4 points
-        interp_func = interp1d(positions_sorted, z_values_sorted, kind='cubic', 
-                              bounds_error=False, fill_value='extrapolate')
+
+    if len(positions) >= 4:
+        interp_func = interp1d(positions, z_values, kind='cubic', bounds_error=False, fill_value='extrapolate')
         z_orders = interp_func(point_positions)
-    elif len(positions_sorted) >= 2:
-        # Fall back to quadratic if we have 3 points, linear if 2
-        kind = 'quadratic' if len(positions_sorted) >= 3 else 'linear'
-        interp_func = interp1d(positions_sorted, z_values_sorted, kind=kind, 
-                              bounds_error=False, fill_value='extrapolate')
+    elif len(positions) >= 2:
+        kind = 'quadratic' if len(positions) >= 3 else 'linear'
+        interp_func = interp1d(positions, z_values, kind=kind, bounds_error=False, fill_value='extrapolate')
         z_orders = interp_func(point_positions)
     else:
-        # Fall back to simple linear interpolation
-        z_orders = np.interp(point_positions, positions_sorted, z_values_sorted)
-    
+        z_orders = np.interp(point_positions, positions, z_values)
+
     return z_orders
 
 # ============================================================================
-# ARC-LENGTH PARAMETERIZATION
+# PLOT & RENDER FUNCTIONS
 # ============================================================================
 
-def arc_length_parameterize(x_high, y_high, t_high, target_n_samples):
-    """
-    Resample curve to have evenly spaced points along arc length.
-    
-    Args:
-        x_high: High-resolution x coordinates
-        y_high: High-resolution y coordinates
-        t_high: High-resolution time values (for weight calculations)
-        target_n_samples: Number of evenly-spaced samples to produce
-    
-    Returns:
-        Tuple of (x_even, y_even, t_even) with evenly spaced arc-length samples
-    """
-    # Compute cumulative arc length
-    dx = np.diff(x_high)
-    dy = np.diff(y_high)
-    segment_lengths = np.sqrt(dx**2 + dy**2)
-    cumulative_length = np.concatenate([[0], np.cumsum(segment_lengths)])
-    total_length = cumulative_length[-1]
-    
-    # Handle edge case where curve has zero length
-    if total_length == 0 or target_n_samples <= 1:
-        return x_high[:target_n_samples], y_high[:target_n_samples], t_high[:target_n_samples]
-    
-    # Create evenly spaced arc length positions
-    even_arc_lengths = np.linspace(0, total_length, target_n_samples)
-    
-    # Interpolate x, y, and t at these evenly spaced arc length positions
-    # Use cumulative_length as the independent variable
-    x_even = np.interp(even_arc_lengths, cumulative_length, x_high)
-    y_even = np.interp(even_arc_lengths, cumulative_length, y_high)
-    t_even = np.interp(even_arc_lengths, cumulative_length, t_high)
-    
-    return x_even, y_even, t_even
+def get_bg_color(params: LissajousParams):
+    """Get background color from params or return default dark."""
+    return params.OUTPUT_BACKGROUNDS.get('dark', '#2D2C2B')
 
-# ============================================================================
-# PLOT UPDATE FUNCTION
-# ============================================================================
-
-def update_plot(params, wave_position=None):
-    """Generate and update the Lissajous curve plot with given parameters.
-    
-    Args:
-        params: Parameter dictionary
-        wave_position: Optional position along curve [0, 1] for wave brightness effect
-    """
-    # Clear the axis
-    ax.clear()
-    ax.set_facecolor(get_bg_color(params))
-        
-    # Generate uniform time array
-    cycles_value = params.get('CYCLES', default_params['CYCLES'])
-    if isinstance(cycles_value, (list, tuple)) and len(cycles_value) >= 2:
-        start_cycle, end_cycle = cycles_value[0], cycles_value[1]
-    else:
-        start_cycle, end_cycle = 0.0, float(cycles_value)
-    
-    # Use N_SAMPLES directly for number of points
-    n_samples = int(params['N_SAMPLES'])
-    
-    # Generate uniform time array
-    t = np.linspace(start_cycle * 2*np.pi, end_cycle * 2*np.pi, n_samples)
-    if params.get('DRAW_REVERSE'):
-        t = t[::-1]
-    
-    # Generate Lissajous curve
-    x = np.sin(params['A'] * t + params['DELTA'])
-    y = np.sin(params['B'] * t)
-    
-    # Apply rotation
-    if params['ROTATION_ANGLE'] != 0:
-        angle_rad = np.deg2rad(params['ROTATION_ANGLE'])
-        cos_a = np.cos(angle_rad)
-        sin_a = np.sin(angle_rad)
-        x_rotated = x * cos_a - y * sin_a
-        y_rotated = x * sin_a + y * cos_a
-        x, y = x_rotated, y_rotated
-    
-    # Normalized position based on time (uniform in parameter space)
-    normalized_position = np.linspace(0, 1, n_samples)
-    
-    # Clip points to normalized position [CLIP_START, CLIP_END]
-    clip_start = params.get('CLIP_START', default_params['CLIP_START'])
-    clip_end = params.get('CLIP_END', default_params['CLIP_END'])
-    clip_mask = (normalized_position >= clip_start) & (normalized_position <= clip_end)
-    x_clipped = x[clip_mask]
-    y_clipped = y[clip_mask]
-    t_clipped = t[clip_mask]
-    position_clipped = normalized_position[clip_mask]
-    
-    # Get colormap (custom or built-in)
-    if params.get('CUSTOM_COLORS') and len(params.get('CUSTOM_COLORS', [])) >= 2:
-        cmap = create_custom_colormap(
-            params['CUSTOM_COLORS'],
-            params.get('CRAYONS', {}),
-            cyclical=True
-        )
-    else:
-        cmap = plt.get_cmap(params['COLORMAP'])
-    
-    # Apply optional post-processing color filter
-    cmap = apply_color_filter_to_cmap(cmap, params.get('COLOR_FILTER', 'none'))
-    
-    # Color progression (by normalized position) - clipped to [0, 1]
-    c = position_clipped
-    
-    # Apply wave brightness effect if wave_position is provided
-    wave_brightness_mult = None
-    if wave_position is not None:
-        wave_width = params.get('WAVE_WIDTH', default_params['WAVE_WIDTH'])
-        wave_brightness = params.get('WAVE_BRIGHTNESS', default_params['WAVE_BRIGHTNESS'])
-        
-        # Calculate distance from each point to wave position
-        # Use normalized position along curve [0, 1] (already computed as c)
-        distances = np.abs(c - wave_position)
-        
-        # Handle wraparound for cyclical curves
-        distances = np.minimum(distances, 1.0 - distances)
-        
-        # Create Gaussian-like brightness curve
-        # Normalize distance by wave width
-        normalized_dist = distances / wave_width
-        # Gaussian falloff: exp(-0.5 * (x/sigma)^2), where sigma controls width
-        wave_brightness_mult = 1.0 + (wave_brightness - 1.0) * np.exp(-0.5 * (normalized_dist / 0.3) ** 2)
-    
-    color_norm = Normalize(vmin=0.0, vmax=1.0)
-    
-    # Stroke weight calculation for points
-    w_base = (params['WEIGHT_BASE_OFFSET'] + 
-              params['WEIGHT_AMPLITUDE'] * np.sin(params['WEIGHT_SIN_FREQ'] * t_clipped + params['WEIGHT_SIN_PHASE']) * 
-              np.cos(params['WEIGHT_COS_FREQ'] * t_clipped + params['WEIGHT_COS_PHASE']))
-    
-    # Normalize x to [0, 1] and blend with base weight
-    x_weight = (x_clipped + 1) / 2  # maps [-1, 1] to [0, 1]
-    w_raw = w_base * (params['WEIGHT_X_BLEND_MIN'] + 
-                      (params['WEIGHT_X_BLEND_MAX'] - params['WEIGHT_X_BLEND_MIN']) * x_weight)
-    w_norm = (w_raw - w_raw.min()) / (w_raw.max() - w_raw.min())
-    # Map normalized weight directly to marker sizes using MIN_LINEWIDTH and MAX_LINEWIDTH
-    # Scatter plot uses sizes in points^2, so we map MIN_LINEWIDTH^2 to MAX_LINEWIDTH^2
-    min_marker_size = params['MIN_LINEWIDTH'] ** 2
-    max_marker_size = params['MAX_LINEWIDTH'] ** 2
-    marker_sizes = (min_marker_size + 
-                    (w_norm**params['LINEWIDTH_EXPONENT']) * 
-                    (max_marker_size - min_marker_size))
-    
-    # Optional per-point z-order layering
-    z_orders = build_point_zorders(len(x_clipped), params.get('Z_ORDER_SEGMENTS'), params)
-    
-    # Get global alpha multiplier
-    global_alpha = params.get('GLOBAL_ALPHA', default_params['GLOBAL_ALPHA'])
-    global_alpha = max(0.0, min(1.0, float(global_alpha)))
-    
-    # If wave brightness is applied, we need to use colors directly instead of colormap
-    if wave_brightness_mult is not None:
-        # Get base colors from colormap
-        base_colors = cmap(c)
-        # Apply brightness modulation
-        brightened_colors = base_colors.copy()
-        brightened_colors[:, :3] = np.clip(base_colors[:, :3] * wave_brightness_mult[:, np.newaxis], 0, 1)
-        # Apply global alpha
-        brightened_colors[:, 3] = brightened_colors[:, 3] * global_alpha
-        final_colors = brightened_colors
-    else:
-        # Standard colormap-based rendering
-        # Get colors from colormap and apply global alpha
-        base_colors = cmap(c)
-        if global_alpha < 1.0:
-            base_colors = base_colors.copy()
-            base_colors[:, 3] = base_colors[:, 3] * global_alpha
-        final_colors = base_colors
-    
-    # Store point data for hover labels (if enabled)
-    global point_data
-    if params.get('ENABLE_LABELS', False):
-        point_data['x'] = x_clipped.copy()
-        point_data['y'] = y_clipped.copy()
-        point_data['colors'] = final_colors.copy()
-        if z_orders is not None:
-            point_data['z_orders'] = z_orders.copy()
-        else:
-            point_data['z_orders'] = np.zeros(len(x_clipped))
-        point_data['positions'] = position_clipped.copy()
-    else:
-        point_data['x'] = None
-        point_data['y'] = None
-        point_data['colors'] = None
-        point_data['z_orders'] = None
-        point_data['positions'] = None
-    
-    # Map properties directly to each point
-    if z_orders is None:
-        # All points have same z-order, draw in one call
-        colors_list = [tuple(row) for row in final_colors]
-        ax.scatter(x_clipped, y_clipped, c=colors_list, s=marker_sizes, 
-                  edgecolors='none', antialiased=True)
-    else:
-        # Draw each point individually with its own z-order
-        # Sort by z-order to ensure proper layering
-        sort_indices = np.argsort(z_orders)
-        for idx in sort_indices:
-            ax.scatter(x_clipped[idx], y_clipped[idx], 
-                      c=[tuple(final_colors[idx])], 
-                      s=[marker_sizes[idx]], 
-                      edgecolors='none', antialiased=True, 
-                      zorder=z_orders[idx])
-    ax.set_aspect("equal", adjustable="box")
-    ax.set_xlim(-params['AXIS_LIMIT'], params['AXIS_LIMIT'])
-    ax.set_ylim(-params['AXIS_LIMIT'], params['AXIS_LIMIT'])
-    ax.axis("off")
-    
-    # Set figure size
-    ax.figure.set_size_inches(4, 4)
-
-    # Update the plot figure specifically
-    ax.figure.canvas.draw_idle()
-    # Regenerate all export images (SVG, PNG, icons, favicons) when parameters change
-    save_render_outputs(ax.figure, params)
-
+def resolve_background_color(bg_spec):
+    if bg_spec is None or bg_spec == 'transparent':
+        return None
+    return bg_spec
 
 def convert_curve_to_color(img, target_color):
-    """Convert all non-transparent pixels in the image to a target color.
-    
-    Args:
-        img: PIL Image in RGBA mode
-        target_color: Tuple (R, G, B) with values 0-255
-    
-    Returns:
-        New PIL Image with curve converted to target color
-    """
     img_array = np.array(img)
-    # Create a mask for non-transparent pixels (alpha > 0)
     alpha_mask = img_array[:, :, 3] > 0
-    # Create new image array
     new_array = img_array.copy()
-    # Set RGB channels to target color for non-transparent pixels
-    new_array[alpha_mask, 0] = target_color[0]  # R
-    new_array[alpha_mask, 1] = target_color[1]  # G
-    new_array[alpha_mask, 2] = target_color[2]  # B
-    # Keep original alpha channel
+    new_array[alpha_mask, 0:3] = target_color
     return Image.fromarray(new_array, 'RGBA')
 
-def save_render_outputs(fig, params=None):
+def update_plot(state: UIState, wave_position=None):
+    """Generate and update the Lissajous curve plot."""
+    params = state.params
+    ax = state.ax
+    if ax is None: return
+
+    ax.clear()
+    bg_color = get_bg_color(params)
+    ax.set_facecolor(bg_color)
+
+    start_cycle, end_cycle = params.CYCLES[0], params.CYCLES[1]
+    n_samples = int(params.N_SAMPLES)
+    t = np.linspace(start_cycle * 2*np.pi, end_cycle * 2*np.pi, n_samples)
+    if params.DRAW_REVERSE:
+        t = t[::-1]
+
+    x = np.sin(params.A * t + params.DELTA)
+    y = np.sin(params.B * t)
+
+    if params.ROTATION_ANGLE != 0:
+        angle_rad = np.deg2rad(params.ROTATION_ANGLE)
+        cos_a, sin_a = np.cos(angle_rad), np.sin(angle_rad)
+        x, y = x * cos_a - y * sin_a, x * sin_a + y * cos_a
+
+    normalized_position = np.linspace(0, 1, n_samples)
+    clip_mask = (normalized_position >= params.CLIP_START) & (normalized_position <= params.CLIP_END)
+    x_clipped, y_clipped, t_clipped = x[clip_mask], y[clip_mask], t[clip_mask]
+    position_clipped = normalized_position[clip_mask]
+
+    if params.CUSTOM_COLORS and len(params.CUSTOM_COLORS) >= 2:
+        cmap = create_custom_colormap(params.CUSTOM_COLORS, params.CRAYONS, cyclical=True)
+    else:
+        cmap = plt.get_cmap(params.COLORMAP)
+
+    cmap = apply_color_filter_to_cmap(cmap, params.COLOR_FILTER)
+    c = position_clipped
+
+    final_colors = cmap(c)
+    if wave_position is not None:
+        distances = np.abs(c - wave_position)
+        distances = np.minimum(distances, 1.0 - distances)
+        normalized_dist = distances / params.WAVE_WIDTH
+        wave_brightness_mult = 1.0 + (params.WAVE_BRIGHTNESS - 1.0) * np.exp(-0.5 * (normalized_dist / 0.3) ** 2)
+        final_colors[:, :3] = np.clip(final_colors[:, :3] * wave_brightness_mult[:, np.newaxis], 0, 1)
+
+    if params.GLOBAL_ALPHA < 1.0:
+        final_colors[:, 3] *= params.GLOBAL_ALPHA
+
+    w_base = (params.WEIGHT_BASE_OFFSET +
+              params.WEIGHT_AMPLITUDE * np.sin(params.WEIGHT_SIN_FREQ * t_clipped + params.WEIGHT_SIN_PHASE) *
+              np.cos(params.WEIGHT_COS_FREQ * t_clipped + params.WEIGHT_COS_PHASE))
+    x_weight = (x_clipped + 1) / 2
+    w_raw = w_base * (params.WEIGHT_X_BLEND_MIN + (params.WEIGHT_X_BLEND_MAX - params.WEIGHT_X_BLEND_MIN) * x_weight)
+    w_norm = (w_raw - w_raw.min()) / (w_raw.max() - w_raw.min())
+    marker_sizes = (params.MIN_LINEWIDTH**2 + (w_norm**params.LINEWIDTH_EXPONENT) * (params.MAX_LINEWIDTH**2 - params.MIN_LINEWIDTH**2))
+
+    z_orders = build_point_zorders(len(x_clipped), params.Z_ORDER_SEGMENTS, params)
+
+    if params.ENABLE_LABELS:
+        state.point_data.update({
+            'x': x_clipped, 'y': y_clipped, 'colors': final_colors,
+            'z_orders': z_orders if z_orders is not None else np.zeros(len(x_clipped)),
+            'positions': position_clipped
+        })
+    else:
+        state.point_data.update({k: None for k in state.point_data})
+
+    if z_orders is None:
+        ax.scatter(x_clipped, y_clipped, c=final_colors, s=marker_sizes, edgecolors='none', antialiased=True)
+    else:
+        sort_indices = np.argsort(z_orders)
+        for idx in sort_indices:
+            ax.scatter(x_clipped[idx], y_clipped[idx], c=[tuple(final_colors[idx])], s=[marker_sizes[idx]], edgecolors='none', antialiased=True, zorder=float(z_orders[idx]))
+
+    ax.set_aspect("equal", adjustable="box")
+    ax.set_xlim(-params.AXIS_LIMIT, params.AXIS_LIMIT)
+    ax.set_ylim(-params.AXIS_LIMIT, params.AXIS_LIMIT)
+    ax.axis("off")
+    ax.figure.canvas.draw_idle()
+    save_render_outputs(ax.figure, params)
+
+def save_render_outputs(fig, params: LissajousParams):
     """Save current render to SVG/PNG variants and generate favicons/icons."""
     try:
         os.makedirs(OUTPUT_DIR, exist_ok=True)
         save_kwargs = dict(bbox_inches='tight', pad_inches=0)
         base_path = os.path.join(OUTPUT_DIR, OUTPUT_BASENAME)
-        bg_color = get_bg_color(params)
-        # Standard SVG - keep in root
+
         fig.savefig(f"{base_path}.svg", format='svg', **save_kwargs)
-        # Transparent PNG variant - used as base for generating variants (temporary file)
         transparent_png = f"{base_path}_transparent.png"
         fig.savefig(transparent_png, format='png', transparent=True, **save_kwargs)
-        
-        # Generate PNG variants with different backgrounds
+
+        # Resampling method handling
+        try:
+            resampling = Image.Resampling.LANCZOS # type: ignore
+        except AttributeError:
+            resampling = Image.LANCZOS
+
         if os.path.exists(transparent_png):
-            try:
-                with Image.open(transparent_png) as img:
-                    img = img.convert("RGBA")
-                    img_width, img_height = img.size
-                    
-                    # Get settings from params
-                    output_backgrounds = params.get('OUTPUT_BACKGROUNDS', default_params['OUTPUT_BACKGROUNDS']) if params else default_params['OUTPUT_BACKGROUNDS']
-                    icon_sizes = params.get('ICON_SIZES_PX', default_params['ICON_SIZES_PX']) if params else default_params['ICON_SIZES_PX']
-                    favicon_sizes = params.get('FAVICON_SIZES_PX', default_params['FAVICON_SIZES_PX']) if params else default_params['FAVICON_SIZES_PX']
-                    
-                    # Generate output variants with different backgrounds in separate folders
-                    for variant_name, bg_spec in output_backgrounds.items():
-                        resolved_bg = resolve_background_color(bg_spec, params)
-                        
-                        # Create folder for this variant
-                        variant_dir = os.path.join(OUTPUT_DIR, variant_name)
-                        os.makedirs(variant_dir, exist_ok=True)
-                        variant_base_path = os.path.join(variant_dir, OUTPUT_BASENAME)
-                        
-                        # Handle special color conversion variants
-                        variant_img_to_use = img
-                        if variant_name == 'white_on_black':
-                            # Convert curve to white
-                            variant_img_to_use = convert_curve_to_color(img, (255, 255, 255))
-                        elif variant_name == 'black_on_white':
-                            # Convert curve to black
-                            variant_img_to_use = convert_curve_to_color(img, (0, 0, 0))
-                        
-                        if resolved_bg is None:
-                            # For transparent, save PNG without background
-                            variant_path = f"{variant_base_path}.png"
-                            variant_img_to_use.save(variant_path, format='PNG')
-                        else:
-                            # Convert background color hex to RGB tuple for PIL
-                            bg_rgb = hex_to_rgb(resolved_bg)
-                            bg_color_rgba = tuple(int(c * 255) for c in bg_rgb) + (255,)
-                            # Create a new image with the specified background
-                            variant_img = Image.new("RGBA", (img_width, img_height), bg_color_rgba)
-                            # Composite the (possibly converted) transparent image onto the background
-                            variant_img.paste(variant_img_to_use, (0, 0), variant_img_to_use)
-                            variant_path = f"{variant_base_path}.png"
-                            variant_img.save(variant_path, format='PNG')
-                        
-                        # Generate icons for this variant
-                        for size in icon_sizes:
-                            icon_path = f"{variant_base_path}_{size}.png"
-                            if resolved_bg is None:
-                                # For transparent, save without background
-                                resized = variant_img_to_use.resize((size, size), resample=Image.LANCZOS)
-                                resized.save(icon_path, format='PNG')
-                            else:
-                                # Resize the (possibly converted) image
-                                resized = variant_img_to_use.resize((size, size), resample=Image.LANCZOS)
-                                # Convert background color hex to RGB tuple for PIL
-                                bg_rgb = hex_to_rgb(resolved_bg)
-                                bg_color_rgba = tuple(int(c * 255) for c in bg_rgb) + (255,)
-                                # Create a new image with the specified background
-                                icon_with_bg = Image.new("RGBA", (size, size), bg_color_rgba)
-                                # Composite the resized image onto the background
-                                icon_with_bg.paste(resized, (0, 0), resized)
-                                icon_with_bg.save(icon_path, format='PNG')
-                        
-                        # Generate favicon.ico for this variant (for all non-transparent variants)
-                        if resolved_bg is not None:
-                            favicon_path = os.path.join(variant_dir, "favicon.ico")
-                            favicon_base_size = max(favicon_sizes)
-                            favicon_resized = variant_img_to_use.resize((favicon_base_size, favicon_base_size), resample=Image.LANCZOS)
-                            bg_rgb = hex_to_rgb(resolved_bg)
-                            bg_color_rgba = tuple(int(c * 255) for c in bg_rgb) + (255,)
-                            favicon_with_bg = Image.new("RGBA", (favicon_base_size, favicon_base_size), bg_color_rgba)
-                            favicon_with_bg.paste(favicon_resized, (0, 0), favicon_resized)
-                            favicon_with_bg.save(favicon_path, format='ICO', sizes=[(s, s) for s in favicon_sizes])
-                    
-                    # Generate default favicon.ico in root
-                    favicon_path = os.path.join(OUTPUT_DIR, "favicon.ico")
-                    favicon_base_size = max(favicon_sizes)
-                    favicon_resized = img.resize((favicon_base_size, favicon_base_size), resample=Image.LANCZOS)
-                    bg_rgb = hex_to_rgb(bg_color)
-                    bg_color_rgba = tuple(int(c * 255) for c in bg_rgb) + (255,)
-                    favicon_with_bg = Image.new("RGBA", (favicon_base_size, favicon_base_size), bg_color_rgba)
-                    favicon_with_bg.paste(favicon_resized, (0, 0), favicon_resized)
-                    favicon_with_bg.save(favicon_path, format='ICO', sizes=[(s, s) for s in favicon_sizes])
-            except Exception as icon_err:
-                print(f"Error generating icons/variants: {icon_err}")
+            with Image.open(transparent_png) as img:
+                img = img.convert("RGBA")
+            img_w, img_h = img.size
+
+            for variant_name, bg_spec in params.OUTPUT_BACKGROUNDS.items():
+                resolved_bg = resolve_background_color(bg_spec)
+                variant_dir = os.path.join(OUTPUT_DIR, variant_name)
+                os.makedirs(variant_dir, exist_ok=True)
+                variant_base = os.path.join(variant_dir, OUTPUT_BASENAME)
+
+                v_img = img
+                if variant_name == 'white_on_black':
+                    v_img = convert_curve_to_color(img, (255, 255, 255))
+                elif variant_name == 'black_on_white':
+                    v_img = convert_curve_to_color(img, (0, 0, 0))
+
+                if resolved_bg is None:
+                    v_img.save(f"{variant_base}.png", format='PNG')
+                else:
+                    bg_rgb = tuple(int(c * 255) for c in hex_to_rgb(resolved_bg)) + (255,)
+                    bg_img = Image.new("RGBA", (img_w, img_h), bg_rgb)
+                    bg_img.paste(v_img, (0, 0), v_img)
+                    bg_img.save(f"{variant_base}.png", format='PNG')
+
+                for size in params.ICON_SIZES_PX:
+                    resized = v_img.resize((size, size), resample=resampling)
+                    if resolved_bg is None:
+                        resized.save(f"{variant_base}_{size}.png", format='PNG')
+                    else:
+                        bg_rgb = tuple(int(c * 255) for c in hex_to_rgb(resolved_bg)) + (255,)
+                        icon_bg = Image.new("RGBA", (size, size), bg_rgb)
+                        icon_bg.paste(resized, (0, 0), resized)
+                        icon_bg.save(f"{variant_base}_{size}.png", format='PNG')
+
+                if resolved_bg is not None:
+                    fav_size = max(params.FAVICON_SIZES_PX)
+                    fav_res = v_img.resize((fav_size, fav_size), resample=resampling)
+                    bg_rgb = tuple(int(c * 255) for c in hex_to_rgb(resolved_bg)) + (255,)
+                    fav_bg = Image.new("RGBA", (fav_size, fav_size), bg_rgb)
+                    fav_bg.paste(fav_res, (0, 0), fav_res)
+                    fav_bg.save(os.path.join(variant_dir, "favicon.ico"), format='ICO', sizes=[(s, s) for s in params.FAVICON_SIZES_PX])
+
+                # Default favicon in root
+            bg_color = get_bg_color(params)
+            fav_size = max(params.FAVICON_SIZES_PX)
+            fav_res = img.resize((fav_size, fav_size), resample=resampling)
+            bg_rgb = tuple(int(c * 255) for c in hex_to_rgb(bg_color)) + (255,)
+            root_fav_bg = Image.new("RGBA", (fav_size, fav_size), bg_rgb)
+            root_fav_bg.paste(fav_res, (0, 0), fav_res)
+            root_fav_bg.save(os.path.join(OUTPUT_DIR, "favicon.ico"), format='ICO', sizes=[(s, s) for s in params.FAVICON_SIZES_PX])
     except Exception as e:
         print(f"Error saving render outputs: {e}")
 
@@ -861,731 +492,407 @@ def save_render_outputs(fig, params=None):
 # ANIMATION FUNCTIONS
 # ============================================================================
 
-def generate_animation_frame(params, frame_num, total_frames):
-    """Generate a single animation frame with wave brightness effect.
-    
-    Args:
-        params: Parameter dictionary
-        frame_num: Current frame number (0 to total_frames-1)
-        total_frames: Total number of frames
-    
-    Returns:
-        numpy array of the frame image (RGBA)
-    """
-    # Calculate wave position along curve [0, 1]
+def _generate_plot_on_axis(target_ax, params: LissajousParams, wave_position=None):
+    """Generate plot on a given axis (helper for animation)."""
+    target_ax.clear()
+    bg_color = get_bg_color(params)
+    target_ax.set_facecolor(bg_color)
+
+    start_cycle, end_cycle = params.CYCLES[0], params.CYCLES[1]
+    n_samples = int(params.N_SAMPLES)
+    t = np.linspace(start_cycle * 2*np.pi, end_cycle * 2*np.pi, n_samples)
+    if params.DRAW_REVERSE:
+        t = t[::-1]
+
+    x = np.sin(params.A * t + params.DELTA)
+    y = np.sin(params.B * t)
+
+    if params.ROTATION_ANGLE != 0:
+        angle_rad = np.deg2rad(params.ROTATION_ANGLE)
+        cos_a, sin_a = np.cos(angle_rad), np.sin(angle_rad)
+        x, y = x * cos_a - y * sin_a, x * sin_a + y * cos_a
+
+    normalized_position = np.linspace(0, 1, n_samples)
+    clip_mask = (normalized_position >= params.CLIP_START) & (normalized_position <= params.CLIP_END)
+    x_clipped, y_clipped, t_clipped = x[clip_mask], y[clip_mask], t[clip_mask]
+    position_clipped = normalized_position[clip_mask]
+
+    if params.CUSTOM_COLORS and len(params.CUSTOM_COLORS) >= 2:
+        cmap = create_custom_colormap(params.CUSTOM_COLORS, params.CRAYONS, cyclical=True)
+    else:
+        cmap = plt.get_cmap(params.COLORMAP)
+
+    cmap = apply_color_filter_to_cmap(cmap, params.COLOR_FILTER)
+    c = position_clipped
+
+    final_colors = cmap(c)
+    if wave_position is not None:
+        distances = np.abs(c - wave_position)
+        distances = np.minimum(distances, 1.0 - distances)
+        normalized_dist = distances / params.WAVE_WIDTH
+        wave_mult = 1.0 + (params.WAVE_BRIGHTNESS - 1.0) * np.exp(-0.5 * (normalized_dist / 0.3) ** 2)
+        final_colors[:, :3] = np.clip(final_colors[:, :3] * wave_mult[:, np.newaxis], 0, 1)
+
+    if params.GLOBAL_ALPHA < 1.0:
+        final_colors[:, 3] *= params.GLOBAL_ALPHA
+
+    w_base = (params.WEIGHT_BASE_OFFSET +
+              params.WEIGHT_AMPLITUDE * np.sin(params.WEIGHT_SIN_FREQ * t_clipped + params.WEIGHT_SIN_PHASE) *
+              np.cos(params.WEIGHT_COS_FREQ * t_clipped + params.WEIGHT_COS_PHASE))
+    x_weight = (x_clipped + 1) / 2
+    w_raw = w_base * (params.WEIGHT_X_BLEND_MIN + (params.WEIGHT_X_BLEND_MAX - params.WEIGHT_X_BLEND_MIN) * x_weight)
+    w_norm = (w_raw - w_raw.min()) / (w_raw.max() - w_raw.min())
+    marker_sizes = (params.MIN_LINEWIDTH**2 + (w_norm**params.LINEWIDTH_EXPONENT) * (params.MAX_LINEWIDTH**2 - params.MIN_LINEWIDTH**2))
+
+    z_orders = build_point_zorders(len(x_clipped), params.Z_ORDER_SEGMENTS, params)
+
+    if z_orders is None:
+        target_ax.scatter(x_clipped, y_clipped, c=final_colors, s=marker_sizes, edgecolors='none', antialiased=True)
+    else:
+        sort_indices = np.argsort(z_orders)
+        for idx in sort_indices:
+            target_ax.scatter(x_clipped[idx], y_clipped[idx], c=[tuple(final_colors[idx])], s=[marker_sizes[idx]], edgecolors='none', antialiased=True, zorder=float(z_orders[idx]))
+
+    target_ax.set_aspect("equal", adjustable="box")
+    target_ax.set_xlim(-params.AXIS_LIMIT, params.AXIS_LIMIT)
+    target_ax.set_ylim(-params.AXIS_LIMIT, params.AXIS_LIMIT)
+    target_ax.axis("off")
+
+def generate_animation_frame(params: LissajousParams, frame_num, total_frames, dpi=300):
     wave_position = frame_num / total_frames
-    
-    # Create a temporary figure with non-interactive backend to avoid GUI conflicts
-    dpi = fig_plot.get_dpi()
-    fig_size_px = params.get('FIG_SIZE_PX', default_params['FIG_SIZE_PX'])
+    fig_size_px = params.FIG_SIZE_PX
     temp_fig = Figure(figsize=(fig_size_px / dpi, fig_size_px / dpi), dpi=dpi)
     bg_color = get_bg_color(params)
     temp_fig.patch.set_facecolor(bg_color)
-    # Attach non-interactive canvas (won't create GUI windows)
     canvas = FigureCanvasAgg(temp_fig)
     temp_ax = temp_fig.add_subplot(111)
-    temp_ax.set_facecolor(bg_color)
-    
-    # Generate the plot with wave effect
     _generate_plot_on_axis(temp_ax, params, wave_position)
-    
-    # Convert figure to numpy array using BytesIO buffer
+
     canvas.draw()
     buf = io.BytesIO()
-    temp_fig.savefig(buf, format='png', bbox_inches='tight', pad_inches=0, 
-                     facecolor=bg_color, dpi=dpi)
+    temp_fig.savefig(buf, format='png', bbox_inches='tight', pad_inches=0, facecolor=bg_color, dpi=dpi)
     buf.seek(0)
-    
-    # Load image from buffer using PIL
-    img = Image.open(buf)
-    img = img.convert('RGBA')
+    img = Image.open(buf).convert('RGBA')
     frame = np.array(img)
-    
-    # Clean up
     buf.close()
-    # No need to close - non-interactive figure doesn't create windows
     return frame
 
-def _generate_plot_on_axis(target_ax, params, wave_position=None):
-    """Generate plot on a given axis (helper for animation)."""
-    target_ax.clear()
-    target_ax.set_facecolor(get_bg_color(params))
-    
-    # Generate uniform time array
-    cycles_value = params.get('CYCLES', default_params['CYCLES'])
-    if isinstance(cycles_value, (list, tuple)) and len(cycles_value) >= 2:
-        start_cycle, end_cycle = cycles_value[0], cycles_value[1]
-    else:
-        start_cycle, end_cycle = 0.0, float(cycles_value)
-    
-    # Use N_SAMPLES directly for number of points
-    n_samples = int(params['N_SAMPLES'])
-    
-    # Generate uniform time array
-    t = np.linspace(start_cycle * 2*np.pi, end_cycle * 2*np.pi, n_samples)
-    if params.get('DRAW_REVERSE'):
-        t = t[::-1]
-    
-    # Generate Lissajous curve
-    x = np.sin(params['A'] * t + params['DELTA'])
-    y = np.sin(params['B'] * t)
-    
-    # Apply rotation
-    if params['ROTATION_ANGLE'] != 0:
-        angle_rad = np.deg2rad(params['ROTATION_ANGLE'])
-        cos_a = np.cos(angle_rad)
-        sin_a = np.sin(angle_rad)
-        x_rotated = x * cos_a - y * sin_a
-        y_rotated = x * sin_a + y * cos_a
-        x, y = x_rotated, y_rotated
-    
-    # Normalized position based on time (uniform in parameter space)
-    normalized_position = np.linspace(0, 1, n_samples)
-    
-    # Clip points to normalized position [CLIP_START, CLIP_END]
-    clip_start = params.get('CLIP_START', default_params['CLIP_START'])
-    clip_end = params.get('CLIP_END', default_params['CLIP_END'])
-    clip_mask = (normalized_position >= clip_start) & (normalized_position <= clip_end)
-    x_clipped = x[clip_mask]
-    y_clipped = y[clip_mask]
-    t_clipped = t[clip_mask]
-    position_clipped = normalized_position[clip_mask]
-    
-    # Get colormap
-    if params.get('CUSTOM_COLORS') and len(params.get('CUSTOM_COLORS', [])) >= 2:
-        cmap = create_custom_colormap(
-            params['CUSTOM_COLORS'],
-            params.get('CRAYONS', {}),
-            cyclical=True
-        )
-    else:
-        cmap = plt.get_cmap(params['COLORMAP'])
-    
-    cmap = apply_color_filter_to_cmap(cmap, params.get('COLOR_FILTER', 'none'))
-    
-    # Color progression (by normalized position) - clipped to [0, 1]
-    c = position_clipped
-    
-    # Wave brightness effect
-    wave_brightness_mult = None
-    if wave_position is not None:
-        wave_width = params.get('WAVE_WIDTH', default_params['WAVE_WIDTH'])
-        wave_brightness = params.get('WAVE_BRIGHTNESS', default_params['WAVE_BRIGHTNESS'])
-        # Use normalized position along curve [0, 1] (already computed as c)
-        distances = np.abs(c - wave_position)
-        distances = np.minimum(distances, 1.0 - distances)
-        normalized_dist = distances / wave_width
-        wave_brightness_mult = 1.0 + (wave_brightness - 1.0) * np.exp(-0.5 * (normalized_dist / 0.3) ** 2)
-    
-    color_norm = Normalize(vmin=0.0, vmax=1.0)
-    
-    # Stroke weight calculation for points
-    w_base = (params['WEIGHT_BASE_OFFSET'] + 
-              params['WEIGHT_AMPLITUDE'] * np.sin(params['WEIGHT_SIN_FREQ'] * t_clipped + params['WEIGHT_SIN_PHASE']) * 
-              np.cos(params['WEIGHT_COS_FREQ'] * t_clipped + params['WEIGHT_COS_PHASE']))
-    x_weight = (x_clipped + 1) / 2
-    w_raw = w_base * (params['WEIGHT_X_BLEND_MIN'] + 
-                      (params['WEIGHT_X_BLEND_MAX'] - params['WEIGHT_X_BLEND_MIN']) * x_weight)
-    w_norm = (w_raw - w_raw.min()) / (w_raw.max() - w_raw.min())
-    # Map normalized weight directly to marker sizes using MIN_LINEWIDTH and MAX_LINEWIDTH
-    # Scatter plot uses sizes in points^2, so we map MIN_LINEWIDTH^2 to MAX_LINEWIDTH^2
-    min_marker_size = params['MIN_LINEWIDTH'] ** 2
-    max_marker_size = params['MAX_LINEWIDTH'] ** 2
-    marker_sizes = (min_marker_size + 
-                    (w_norm**params['LINEWIDTH_EXPONENT']) * 
-                    (max_marker_size - min_marker_size))
-    
-    # Z-order handling
-    z_orders = build_point_zorders(len(x_clipped), params.get('Z_ORDER_SEGMENTS'), params)
-    
-    # Get global alpha multiplier
-    global_alpha = params.get('GLOBAL_ALPHA', default_params['GLOBAL_ALPHA'])
-    global_alpha = max(0.0, min(1.0, float(global_alpha)))
-    
-    if wave_brightness_mult is not None:
-        base_colors = cmap(c)
-        brightened_colors = base_colors.copy()
-        brightened_colors[:, :3] = np.clip(base_colors[:, :3] * wave_brightness_mult[:, np.newaxis], 0, 1)
-        # Apply global alpha
-        brightened_colors[:, 3] = brightened_colors[:, 3] * global_alpha
-        
-        # Map properties directly to each point
-        if z_orders is None:
-            # All points have same z-order, draw in one call
-            colors_list = [tuple(row) for row in brightened_colors]
-            target_ax.scatter(x_clipped, y_clipped, c=colors_list, s=marker_sizes, 
-                            edgecolors='none', antialiased=True)
-        else:
-            # Draw each point individually with its own z-order
-            # Sort by z-order to ensure proper layering
-            sort_indices = np.argsort(z_orders)
-            for idx in sort_indices:
-                target_ax.scatter(x_clipped[idx], y_clipped[idx], 
-                                c=[tuple(brightened_colors[idx])], 
-                                s=[marker_sizes[idx]], 
-                                edgecolors='none', antialiased=True, 
-                                zorder=z_orders[idx])
-    else:
-        # Get colors from colormap and apply global alpha
-        base_colors = cmap(c)
-        if global_alpha < 1.0:
-            base_colors = base_colors.copy()
-            base_colors[:, 3] = base_colors[:, 3] * global_alpha
-        
-        # Map properties directly to each point
-        if z_orders is None:
-            # All points have same z-order, draw in one call
-            colors_list = [tuple(row) for row in base_colors]
-            target_ax.scatter(x_clipped, y_clipped, c=colors_list, s=marker_sizes, 
-                            edgecolors='none', antialiased=True)
-        else:
-            # Draw each point individually with its own z-order
-            # Sort by z-order to ensure proper layering
-            sort_indices = np.argsort(z_orders)
-            for idx in sort_indices:
-                target_ax.scatter(x_clipped[idx], y_clipped[idx], 
-                                c=[tuple(base_colors[idx])], 
-                                s=[marker_sizes[idx]], 
-                                edgecolors='none', antialiased=True, 
-                                zorder=z_orders[idx])
-    
-    target_ax.set_aspect("equal", adjustable="box")
-    target_ax.set_xlim(-params['AXIS_LIMIT'], params['AXIS_LIMIT'])
-    target_ax.set_ylim(-params['AXIS_LIMIT'], params['AXIS_LIMIT'])
-    target_ax.axis("off")
-
-def export_animation_to_gif(params):
-    """Export animation as GIF with wave brightness effect.
-    
-    Args:
-        params: Parameter dictionary with animation settings
-    """
-    frames_count = int(params.get('ANIMATION_FRAMES', default_params['ANIMATION_FRAMES']))
-    speed = params.get('ANIMATION_SPEED', default_params['ANIMATION_SPEED'])
-    
+def export_animation_to_gif(params: LissajousParams):
+    frames_count = int(params.ANIMATION_FRAMES)
+    speed = params.ANIMATION_SPEED
     print(f"Generating {frames_count} frames for animation...")
-    
+
     frames = []
     for i in range(frames_count):
-        if i % 10 == 0:
-            print(f"  Frame {i+1}/{frames_count}...")
-        frame = generate_animation_frame(params, i, frames_count)
-        frames.append(frame)
-    
-    # Calculate duration per frame (in seconds)
-    # Speed of 1.0 means 1 cycle per second, so duration = 1.0 / frames
-    # Higher speed = shorter duration
+        if i % 10 == 0: print(f"  Frame {i+1}/{frames_count}...")
+        frames.append(generate_animation_frame(params, i, frames_count))
+
     duration = 1.0 / (frames_count * speed)
-    
-    # Save GIF
     output_path = os.path.join(OUTPUT_DIR, f"{OUTPUT_BASENAME}_animation.gif")
     os.makedirs(OUTPUT_DIR, exist_ok=True)
-    
     print(f"Exporting GIF to {output_path}...")
     imageio.mimsave(output_path, frames, duration=duration, loop=0)
     print(f"Animation exported successfully!")
 
 # ============================================================================
-# HOVER LABEL HANDLER
+# UI INTERACTION HANDLERS
 # ============================================================================
 
-def on_hover(event):
+def on_hover(event, state: UIState):
     """Handle mouse hover events to show point information labels."""
-    global hover_annotation
-    
-    # Only handle events in the main plot axis
-    if event.inaxes != ax:
-        if hover_annotation is not None:
-            hover_annotation.set_visible(False)
-            ax.figure.canvas.draw_idle()
+    ax = state.ax
+    if ax is None or event.inaxes != ax or not state.params.ENABLE_LABELS:
+        if state.hover_annotation is not None:
+            state.hover_annotation.set_visible(False)
+            if ax is not None: ax.figure.canvas.draw_idle()
         return
-    
-    # Check if labels are enabled
-    if not params.get('ENABLE_LABELS', False):
-        if hover_annotation is not None:
-            hover_annotation.set_visible(False)
-            ax.figure.canvas.draw_idle()
+
+    pd = state.point_data
+    if pd['x'] is None or pd['y'] is None or pd['colors'] is None or pd['positions'] is None or event.xdata is None or event.ydata is None:
         return
-    
-    # Check if point data is available
-    if (point_data['x'] is None or point_data['y'] is None or 
-        point_data['colors'] is None or point_data['positions'] is None):
-        if hover_annotation is not None:
-            hover_annotation.set_visible(False)
-            ax.figure.canvas.draw_idle()
-        return
-    
-    # Check if mouse is in data coordinates
-    if event.xdata is None or event.ydata is None:
-        if hover_annotation is not None:
-            hover_annotation.set_visible(False)
-            ax.figure.canvas.draw_idle()
-        return
-    
-    # Find nearest point
-    x_data = point_data['x']
-    y_data = point_data['y']
-    
-    # Calculate distances from mouse to all points
-    distances = np.sqrt((x_data - event.xdata)**2 + (y_data - event.ydata)**2)
-    
-    # Convert distance to data coordinates threshold (small threshold for hover)
-    # Use a threshold based on axis limits
-    axis_range = params.get('AXIS_LIMIT', 1.1) * 2
-    threshold = axis_range * 0.02  # 2% of axis range
-    
+
+    distances = np.sqrt((pd['x'] - event.xdata)**2 + (pd['y'] - event.ydata)**2)
+    threshold = state.params.AXIS_LIMIT * 2 * 0.02
     min_idx = np.argmin(distances)
-    min_distance = distances[min_idx]
-    
-    if min_distance > threshold:
-        # Mouse too far from any point, hide annotation
-        if hover_annotation is not None:
-            hover_annotation.set_visible(False)
+
+    if distances[min_idx] > threshold:
+        if state.hover_annotation is not None:
+            state.hover_annotation.set_visible(False)
             ax.figure.canvas.draw_idle()
         return
-    
-    # Get point information
-    pos = point_data['positions'][min_idx]
-    x_val = x_data[min_idx]
-    y_val = y_data[min_idx]
-    color_rgba = point_data['colors'][min_idx]
-    z_val = point_data['z_orders'][min_idx] if point_data['z_orders'] is not None else 0.0
-    
-    # Format color as hex
-    color_hex = '#{:02x}{:02x}{:02x}'.format(
-        int(color_rgba[0] * 255),
-        int(color_rgba[1] * 255),
-        int(color_rgba[2] * 255)
-    )
-    
-    # Format RGBA values
-    rgba_str = f"({color_rgba[0]:.3f}, {color_rgba[1]:.3f}, {color_rgba[2]:.3f}, {color_rgba[3]:.3f})"
-    
-    # Create label text
-    label_text = (
-        f"Position: {pos:.2%}\n"
-        f"Color: {color_hex}\n"
-        f"RGBA: {rgba_str}\n"
-        f"Z-order: {z_val:.3f}\n"
+
+    x_val, y_val = pd['x'][min_idx], pd['y'][min_idx]
+    c_rgba = pd['colors'][min_idx]
+    c_hex = '#{:02x}{:02x}{:02x}'.format(int(c_rgba[0]*255), int(c_rgba[1]*255), int(c_rgba[2]*255))
+
+    label_text = (f"Position: {pd['positions'][min_idx]:.2%}\n"
+                  f"Color: {c_hex}\n"
+                  f"RGBA: ({c_rgba[0]:.3f}, {c_rgba[1]:.3f}, {c_rgba[2]:.3f}, {c_rgba[3]:.3f})\n"
+                  f"Z-order: {pd['z_orders'][min_idx]:.3f}\n"
         f"X: {x_val:.4f}\n"
-        f"Y: {y_val:.4f}"
-    )
-    
-    # Create or update annotation
-    if hover_annotation is None:
-        hover_annotation = ax.annotate(
-            label_text,
-            xy=(x_val, y_val),
-            xytext=(10, 10),
-            textcoords='offset points',
+                  f"Y: {y_val:.4f}")
+
+    if state.hover_annotation is None:
+        state.hover_annotation = ax.annotate(label_text, xy=(x_val, y_val), xytext=(10, 10), textcoords='offset points',
             bbox=dict(boxstyle='round,pad=0.5', facecolor='white', alpha=0.9, edgecolor='black'),
-            fontsize=8,
-            zorder=1000
-        )
+                                             fontsize=8, zorder=1000)
     else:
-        hover_annotation.xy = (x_val, y_val)
-        hover_annotation.set_text(label_text)
-        hover_annotation.set_visible(True)
-    
+        state.hover_annotation.xy = (x_val, y_val)
+        state.hover_annotation.set_text(label_text)
+        state.hover_annotation.set_visible(True)
     ax.figure.canvas.draw_idle()
 
-# ============================================================================
-# MAIN PLOT WINDOW
-# ============================================================================
+def update_from_slider(name, val, state: UIState):
+    if state.suppress_callbacks: return
 
-# Parameters container (shared between windows)
-# Try to load from file, otherwise use defaults
-params = load_parameters()
-
-# Global storage for point data (for hover labels)
-point_data = {
-    'x': None,
-    'y': None,
-    'colors': None,
-    'z_orders': None,
-    'positions': None,
-}
-hover_annotation = None
-
-# Create main plot figure using pixel size (square)
-_fig_dpi = 300
-fig_size_px = params.get('FIG_SIZE_PX', default_params['FIG_SIZE_PX'])
-fig_plot = plt.figure("Lissajous Curve",
-                     figsize=(fig_size_px / _fig_dpi, fig_size_px / _fig_dpi),
-                     dpi=_fig_dpi)
-ax = fig_plot.add_subplot(111)
-bg_color_init = get_bg_color(params)
-fig_plot.patch.set_facecolor(bg_color_init)
-ax.set_facecolor(bg_color_init)
-
-# Create initial plot
-update_plot(params)
-
-# Connect hover handler for labels
-fig_plot.canvas.mpl_connect('motion_notify_event', on_hover)
-
-# ============================================================================
-# CONTROL WINDOW
-# ============================================================================
-
-# Create separate control window (taller for single column)
-fig_controls = plt.figure("Controls", figsize=(10, 20))
-control_panel = fig_controls.add_subplot(111)
-control_panel.axis('off')
-
-# Radio for drawing direction (left margin)
-reverse_ax = plt.axes((0.05, 0.95, 0.15, 0.03), figure=fig_controls)
-reverse_radio = RadioButtons(reverse_ax, ('Forward', 'Reverse'))
-reverse_radio.set_active(1 if params.get('DRAW_REVERSE') else 0)
-
-# Radio for color filters (accessibility tools)
-color_filter_ax = plt.axes((0.05, 0.90, 0.18, 0.04), figure=fig_controls)
-color_filter_labels = [label for label, _ in color_filter_options]
-color_filter_radio = RadioButtons(color_filter_ax, color_filter_labels)
-color_filter_radio.set_active(filter_value_to_index.get(params.get('COLOR_FILTER', 'none').lower(), 0))
-
-# Radio for enabling hover labels
-enable_labels_ax = plt.axes((0.05, 0.85, 0.15, 0.03), figure=fig_controls)
-enable_labels_radio = RadioButtons(enable_labels_ax, ('Labels Off', 'Labels On'))
-enable_labels_radio.set_active(1 if params.get('ENABLE_LABELS', False) else 0)
-
-# Slider and textbox parameters
-slider_width = 0.35
-slider_height = 0.015
-textbox_width = 0.12
-textbox_height = 0.02
-slider_spacing = 0.025
-left_margin = 0.25  # Moved right to make room for labels
-slider_left = left_margin
-textbox_left = left_margin + slider_width + 0.02
-top_start = 0.98
-
-sliders = {}
-text_boxes: dict[str, TextBox] = {}
-
-def set_textbox_value(name, value):
-    """Helper to format and set textbox value consistently."""
-    if name in ['A', 'B', 'N_SAMPLES', 'ROTATION_ANGLE', 'FIG_SIZE_PX']:
-        text_boxes[name].set_val(str(int(value)))
-    elif name in ['CYCLES_START', 'CYCLES_END', 'MIN_LINEWIDTH', 'MAX_LINEWIDTH', 'LINEWIDTH_EXPONENT', 
-                  'WEIGHT_SIN_FREQ', 'WEIGHT_COS_FREQ']:
-        text_boxes[name].set_val(f"{value:.2f}")
-    elif name == 'DELTA':
-        text_boxes[name].set_val(f"{value:.4f}")
-    else:
-        text_boxes[name].set_val(f"{value:.3f}")
-
-def create_slider_and_textbox(name, label, valmin, valmax, valinit, row, fmt='%.2f', textbox_fmt='%.3f'):
-    """Helper to create both a slider and textbox for a parameter."""
-    y_pos = top_start - row * slider_spacing
-    
-    # Create slider
-    ax_slider = plt.axes([slider_left, y_pos, slider_width, slider_height], figure=fig_controls)
-    slider = Slider(ax_slider, label, valmin, valmax, valinit=valinit, valfmt=fmt)
-    sliders[name] = slider
-    
-    # Create textbox
-    ax_textbox = plt.axes([textbox_left, y_pos, textbox_width, textbox_height], figure=fig_controls)
-    # Format the initial value properly
-    try:
-        if textbox_fmt == '%.0f':
-            initial_text = str(int(valinit))
-        else:
-            # Use old-style % formatting
-            initial_text = textbox_fmt % float(valinit)
-    except (ValueError, TypeError):
-        initial_text = str(valinit)
-    textbox = TextBox(ax_textbox, '', initial=initial_text)
-    text_boxes[name] = textbox
-    
-    return slider, textbox
-
-row = 0.0
-
-# Section: Lissajous Curve
-control_panel.text(0.5, top_start - row * slider_spacing, 'LISSAJOUS CURVE', 
-                   ha='center', fontsize=11, fontweight='bold', transform=control_panel.transAxes)
-row += 1.5
-create_slider_and_textbox('A', 'A (freq x)', 1, 10, params['A'], row, '%.0f', '%.1f')
-row += 1
-create_slider_and_textbox('B', 'B (freq y)', 1, 10, params['B'], row, '%.0f', '%.1f')
-row += 1
-create_slider_and_textbox('DELTA', 'Delta (phase)', 0, 2*np.pi, params['DELTA'], row, '%.2f', '%.4f')
-row += 1
-create_slider_and_textbox('CYCLES_START', 'Cycles start', -0.1, 1.1, params['CYCLES'][0], row, '%.2f', '%.3f')
-row += 1
-create_slider_and_textbox('CYCLES_END', 'Cycles end', -0.1, 1.1, params['CYCLES'][1], row, '%.2f', '%.3f')
-row += 1.5
-
-# Section: Sampling & Rotation
-control_panel.text(0.5, top_start - row * slider_spacing, 'SAMPLING & ROTATION', 
-                   ha='center', fontsize=11, fontweight='bold', transform=control_panel.transAxes)
-row += 1.5
-create_slider_and_textbox('N_SAMPLES', 'Samples', 1000, 10000, params['N_SAMPLES'], row, '%.0f', '%.0f')
-row += 1
-create_slider_and_textbox('ROTATION_ANGLE', 'Rotation (°)', -180, 180, params['ROTATION_ANGLE'], row, '%.0f', '%.1f')
-row += 1.5
-
-# Section: Line Width
-control_panel.text(0.5, top_start - row * slider_spacing, 'LINE WIDTH', 
-                   ha='center', fontsize=11, fontweight='bold', transform=control_panel.transAxes)
-row += 1.5
-create_slider_and_textbox('MIN_LINEWIDTH', 'Min width', 1, 20, params['MIN_LINEWIDTH'], row, '%.1f', '%.2f')
-row += 1
-create_slider_and_textbox('MAX_LINEWIDTH', 'Max width', 10, 50, params['MAX_LINEWIDTH'], row, '%.1f', '%.2f')
-row += 1
-create_slider_and_textbox('LINEWIDTH_EXPONENT', 'Exponent', 1, 8, params['LINEWIDTH_EXPONENT'], row, '%.1f', '%.2f')
-row += 1.5
-
-# Section: Weight Parameters
-control_panel.text(0.5, top_start - row * slider_spacing, 'WEIGHT PARAMETERS', 
-                   ha='center', fontsize=11, fontweight='bold', transform=control_panel.transAxes)
-row += 1.5
-create_slider_and_textbox('WEIGHT_BASE_OFFSET', 'Base offset', 0, 1, params['WEIGHT_BASE_OFFSET'], row)
-row += 1
-create_slider_and_textbox('WEIGHT_AMPLITUDE', 'Amplitude', 0, 1, params['WEIGHT_AMPLITUDE'], row)
-row += 1
-create_slider_and_textbox('WEIGHT_SIN_FREQ', 'Sin frequency', 0, 10, params['WEIGHT_SIN_FREQ'], row, '%.1f', '%.2f')
-row += 1
-create_slider_and_textbox('WEIGHT_SIN_PHASE', 'Sin phase', -np.pi, np.pi, params['WEIGHT_SIN_PHASE'], row)
-row += 1
-create_slider_and_textbox('WEIGHT_COS_FREQ', 'Cos frequency', 0, 10, params['WEIGHT_COS_FREQ'], row, '%.1f', '%.2f')
-row += 1
-create_slider_and_textbox('WEIGHT_COS_PHASE', 'Cos phase', -np.pi, np.pi, params['WEIGHT_COS_PHASE'], row)
-row += 1
-create_slider_and_textbox('WEIGHT_X_BLEND_MIN', 'X blend min', 0, 1, params['WEIGHT_X_BLEND_MIN'], row)
-row += 1
-create_slider_and_textbox('WEIGHT_X_BLEND_MAX', 'X blend max', 0, 1, params['WEIGHT_X_BLEND_MAX'], row)
-row += 1.5
-
-# Section: Display
-control_panel.text(0.5, top_start - row * slider_spacing, 'DISPLAY', 
-                   ha='center', fontsize=11, fontweight='bold', transform=control_panel.transAxes)
-row += 1.5
-create_slider_and_textbox('AXIS_LIMIT', 'Axis limit', 0.5, 2.0, params['AXIS_LIMIT'], row)
-row += 1
-create_slider_and_textbox('FIG_SIZE_PX', 'Size (px)', 200, 2000, params['FIG_SIZE_PX'], row, '%.0f', '%.0f')
-row += 1.5
-
-# Section: Animation
-control_panel.text(0.5, top_start - row * slider_spacing, 'ANIMATION', 
-                   ha='center', fontsize=11, fontweight='bold', transform=control_panel.transAxes)
-row += 1.5
-create_slider_and_textbox('ANIMATION_SPEED', 'Speed', 0.1, 5.0, params.get('ANIMATION_SPEED', default_params['ANIMATION_SPEED']), row, '%.2f', '%.2f')
-row += 1
-create_slider_and_textbox('ANIMATION_FRAMES', 'Frames', 10, 200, params.get('ANIMATION_FRAMES', default_params['ANIMATION_FRAMES']), row, '%.0f', '%.0f')
-row += 1
-create_slider_and_textbox('WAVE_WIDTH', 'Wave width', 0.05, 0.5, params.get('WAVE_WIDTH', default_params['WAVE_WIDTH']), row, '%.2f', '%.3f')
-row += 1
-create_slider_and_textbox('WAVE_BRIGHTNESS', 'Wave brightness', 1.0, 3.0, params.get('WAVE_BRIGHTNESS', default_params['WAVE_BRIGHTNESS']), row, '%.2f', '%.2f')
-row += 1.5
-
-# Export GIF button
-export_button_ax = plt.axes((0.25, top_start - row * slider_spacing - 0.02, 0.5, 0.04), figure=fig_controls)
-export_button = Button(export_button_ax, 'Export Animation to GIF', color='lightblue', hovercolor='lightcyan')
-
-# ============================================================================
-# UPDATE CALLBACKS
-# ============================================================================
-
-def update_from_slider(name, val=None):
-    """Update parameter from slider and sync textbox."""
-    global suppress_callbacks
-    if suppress_callbacks:
-        return
     if name in ['CYCLES_START', 'CYCLES_END']:
-        params[name] = sliders[name].val
-        params['CYCLES'] = [
-            params.get('CYCLES_START', params['CYCLES'][0]),
-            params.get('CYCLES_END', params['CYCLES'][1])
-        ]
+        start = state.sliders['CYCLES_START'].val
+        end = state.sliders['CYCLES_END'].val
+        state.params.CYCLES = [start, end]
     else:
-        params[name] = sliders[name].val
-    set_textbox_value(name, params[name])
-    if name == 'FIG_SIZE_PX':
-        # Resize figure (square) based on pixel size and current dpi
-        dpi = fig_plot.get_dpi()
-        size_in = params['FIG_SIZE_PX'] / dpi
-        fig_plot.set_size_inches(size_in, size_in, forward=True)
-    update_plot(params)
-    save_parameters(params)  # Save to file on change
+        setattr(state.params, name, state.sliders[name].val)
 
-def update_from_textbox(name, text):
-    """Update parameter from textbox and sync slider."""
-    global suppress_callbacks
-    if suppress_callbacks:
-        return
+    val_to_set = getattr(state.params, name) if name not in ['CYCLES_START', 'CYCLES_END'] else (state.params.CYCLES[0] if name == 'CYCLES_START' else state.params.CYCLES[1])
+    set_textbox_value(state, name, val_to_set)
+
+    if name == 'FIG_SIZE_PX':
+        if state.fig_plot:
+            dpi = state.fig_plot.get_dpi()
+            size_in = state.params.FIG_SIZE_PX / dpi
+            state.fig_plot.set_size_inches(size_in, size_in, forward=True)
+
+    update_plot(state)
+    save_parameters(state.params)
+
+def update_from_textbox(name, text, state: UIState):
+    if state.suppress_callbacks: return
     try:
         value = float(text)
-        # Clamp to slider range
-        slider = sliders[name]
+        slider = state.sliders[name]
         value = max(slider.valmin, min(slider.valmax, value))
-        params[name] = value
-        if name in ['CYCLES_START', 'CYCLES_END']:
-            params['CYCLES'] = [
-                params.get('CYCLES_START', params['CYCLES'][0]),
-                params.get('CYCLES_END', params['CYCLES'][1])
-            ]
-        # Update slider
+
+        if name == 'CYCLES_START': state.params.CYCLES[0] = value
+        elif name == 'CYCLES_END': state.params.CYCLES[1] = value
+        else: setattr(state.params, name, value)
+
         slider.set_val(value)
         if name == 'FIG_SIZE_PX':
-            dpi = fig_plot.get_dpi()
-            size_in = params['FIG_SIZE_PX'] / dpi
-            fig_plot.set_size_inches(size_in, size_in, forward=True)
-        update_plot(params)
-        save_parameters(params)  # Save to file on change
+            if state.fig_plot:
+                dpi = state.fig_plot.get_dpi()
+                size_in = state.params.FIG_SIZE_PX / dpi
+                state.fig_plot.set_size_inches(size_in, size_in, forward=True)
+        update_plot(state)
+        save_parameters(state.params)
     except ValueError:
-        # Invalid input, revert to current value
-        set_textbox_value(name, params[name])
+        val_to_revert = getattr(state.params, name) if name not in ['CYCLES_START', 'CYCLES_END'] else (state.params.CYCLES[0] if name == 'CYCLES_START' else state.params.CYCLES[1])
+        set_textbox_value(state, name, val_to_revert)
 
-def update_colormap(label):
-    """Update colormap from radio buttons."""
-    if suppress_callbacks:
-        return
-    params['COLORMAP'] = label
-    update_plot(params)
-    save_parameters(params)  # Save to file on change
+def set_textbox_value(state: UIState, name, value):
+    tb = state.text_boxes[name]
+    if name in ['A', 'B', 'N_SAMPLES', 'ROTATION_ANGLE', 'FIG_SIZE_PX']: tb.set_val(str(int(value)))
+    elif name in ['CYCLES_START', 'CYCLES_END', 'MIN_LINEWIDTH', 'MAX_LINEWIDTH', 'LINEWIDTH_EXPONENT', 'WEIGHT_SIN_FREQ', 'WEIGHT_COS_FREQ']: tb.set_val(f"{value:.2f}")
+    elif name == 'DELTA': tb.set_val(f"{value:.4f}")
+    else: tb.set_val(f"{value:.3f}")
 
-def update_color_filter(label):
-    """Apply post-processing color filter."""
-    if suppress_callbacks:
-        return
-    params['COLOR_FILTER'] = filter_label_to_value.get(label, 'none')
-    update_plot(params)
+def apply_params_to_ui(state: UIState, new_params: LissajousParams):
+    state.suppress_callbacks = True
+    state.params = new_params
+    for name, slider in state.sliders.items():
+        if name == 'CYCLES_START': slider.set_val(new_params.CYCLES[0])
+        elif name == 'CYCLES_END': slider.set_val(new_params.CYCLES[1])
+        elif hasattr(new_params, name): slider.set_val(getattr(new_params, name))
+
+    for name in state.text_boxes:
+        val = getattr(new_params, name) if name not in ['CYCLES_START', 'CYCLES_END'] else (new_params.CYCLES[0] if name == 'CYCLES_START' else new_params.CYCLES[1])
+        set_textbox_value(state, name, val)
+
+    if state.reverse_radio: state.reverse_radio.set_active(1 if new_params.DRAW_REVERSE else 0)
+    if state.color_filter_radio: state.color_filter_radio.set_active(filter_value_to_index.get(new_params.COLOR_FILTER.lower(), 0))
+    if state.enable_labels_radio: state.enable_labels_radio.set_active(1 if new_params.ENABLE_LABELS else 0)
+    state.suppress_callbacks = False
+    update_plot(state)
+
+# ============================================================================
+# UI CREATION
+# ============================================================================
+
+def create_ui(state: UIState):
+    params = state.params
+    dpi = 300
+    fig_size_px = params.FIG_SIZE_PX
+    state.fig_plot = plt.figure("Lissajous Curve", figsize=(fig_size_px / dpi, fig_size_px / dpi), dpi=dpi)
+    state.ax = state.fig_plot.add_subplot(111)
+    bg_color = get_bg_color(params)
+    state.fig_plot.patch.set_facecolor(bg_color)
+    state.ax.set_facecolor(bg_color)
+
+    update_plot(state)
+    state.fig_plot.canvas.mpl_connect('motion_notify_event', lambda e: on_hover(e, state))
+
+    state.fig_controls = plt.figure("Controls", figsize=(10, 20))
+    state.control_panel = state.fig_controls.add_subplot(111)
+    state.control_panel.axis('off')
+
+    # Radios
+    rax = plt.axes((0.05, 0.95, 0.15, 0.03), figure=state.fig_controls)
+    state.reverse_radio = RadioButtons(rax, ('Forward', 'Reverse'))
+    state.reverse_radio.set_active(1 if params.DRAW_REVERSE else 0)
+    def on_reverse_clicked(L):
+        if not state.suppress_callbacks:
+            params.DRAW_REVERSE = (L == 'Reverse')
+            update_plot(state)
     save_parameters(params)
+    state.reverse_radio.on_clicked(on_reverse_clicked)
 
-def update_direction(label):
-    """Toggle drawing direction forward/reverse."""
-    if suppress_callbacks:
-        return
-    params['DRAW_REVERSE'] = label == 'Reverse'
-    update_plot(params)
+    cfax = plt.axes((0.05, 0.90, 0.18, 0.04), figure=state.fig_controls)
+    state.color_filter_radio = RadioButtons(cfax, [label for label, _ in color_filter_options])
+    state.color_filter_radio.set_active(filter_value_to_index.get(params.COLOR_FILTER.lower(), 0))
+    def on_filter_clicked(L):
+        if not state.suppress_callbacks:
+            params.COLOR_FILTER = filter_label_to_value.get(L, 'none')
+            update_plot(state)
     save_parameters(params)
+    state.color_filter_radio.on_clicked(on_filter_clicked)
 
-def update_enable_labels(label):
-    """Toggle hover labels on/off."""
-    if suppress_callbacks:
-        return
-    params['ENABLE_LABELS'] = label == 'Labels On'
-    update_plot(params)
+    elax = plt.axes((0.05, 0.85, 0.15, 0.03), figure=state.fig_controls)
+    state.enable_labels_radio = RadioButtons(elax, ('Labels Off', 'Labels On'))
+    state.enable_labels_radio.set_active(1 if params.ENABLE_LABELS else 0)
+    def on_labels_clicked(L):
+        if not state.suppress_callbacks:
+            params.ENABLE_LABELS = (L == 'Labels On')
+            update_plot(state)
     save_parameters(params)
+    state.enable_labels_radio.on_clicked(on_labels_clicked)
 
-def apply_params_to_ui(new_params):
-    """Apply newly loaded params to sliders/textboxes and refresh plot."""
-    global suppress_callbacks
-    suppress_callbacks = True
-    params.clear()
-    params.update(new_params)
-    for name, slider in sliders.items():
-        if name in params:
-            slider.set_val(params[name])
-    for name in text_boxes:
-        if name in params:
-            set_textbox_value(name, params[name])
-    reverse_radio.set_active(1 if params.get('DRAW_REVERSE') else 0)
-    color_filter_radio.set_active(
-        filter_value_to_index.get(params.get('COLOR_FILTER', 'none').lower(), 0)
-    )
-    enable_labels_radio.set_active(1 if params.get('ENABLE_LABELS', False) else 0)
-    # dpi = fig_plot.get_dpi()
-    # size_in = params.get('FIG_SIZE_PX', default_params['FIG_SIZE_PX']) / dpi
-    # fig_plot.set_size_inches(size_in, size_in, forward=True)
-    suppress_callbacks = False
-    update_plot(params)
+    # Sliders and Textboxes
+    row_count = [0.0]
+    top_start = 0.98
+    spacing = 0.025
 
+    def add_row(name, label, vmin, vmax, vinit, fmt='%.2f', tfmt='%.3f'):
+        y = top_start - row_count[0] * spacing
+        s_ax = plt.axes([0.25, y, 0.35, 0.015], figure=state.fig_controls)
+        slider = Slider(s_ax, label, vmin, vmax, valinit=vinit, valfmt=fmt)
+        state.sliders[name] = slider
 
-def make_slider_changed(name: str):
-    return lambda val: update_from_slider(name, val)
+        t_ax = plt.axes([0.62, y, 0.12, 0.02], figure=state.fig_controls)
+        t_init = str(int(vinit)) if tfmt == '%.0f' else (tfmt % vinit)
+        textbox = TextBox(t_ax, '', initial=t_init)
+        state.text_boxes[name] = textbox
 
-# Connect all sliders
-for name, slider in sliders.items():
-    slider.on_changed(make_slider_changed(name))
+        slider.on_changed(lambda v: update_from_slider(name, v, state))
+        textbox.on_submit(lambda t: update_from_textbox(name, t, state))
+        row_count[0] += 1
 
-def make_textbox_submit(name: str):
-    return lambda text: update_from_textbox(name, text)
+    state.control_panel.text(0.5, top_start, 'LISSAJOUS CURVE', ha='center', fontsize=11, fontweight='bold', transform=state.control_panel.transAxes)
+    row_count[0] += 1.5
+    add_row('A', 'A (freq x)', 1, 10, params.A, '%.0f', '%.1f')
+    add_row('B', 'B (freq y)', 1, 10, params.B, '%.0f', '%.1f')
+    add_row('DELTA', 'Delta (phase)', 0, 2*np.pi, params.DELTA, '%.2f', '%.4f')
+    add_row('CYCLES_START', 'Cycles start', -0.1, 1.1, params.CYCLES[0], '%.2f', '%.3f')
+    add_row('CYCLES_END', 'Cycles end', -0.1, 1.1, params.CYCLES[1], '%.2f', '%.3f')
 
-# Connect all textboxes
-for name, textbox in text_boxes.items():
-    textbox.on_submit(make_textbox_submit(name)) # type: ignore
+    row_count[0] += 0.5
+    state.control_panel.text(0.5, top_start - row_count[0] * spacing, 'SAMPLING & ROTATION', ha='center', fontsize=11, fontweight='bold', transform=state.control_panel.transAxes)
+    row_count[0] += 1.5
+    add_row('N_SAMPLES', 'Samples', 1000, 10000, params.N_SAMPLES, '%.0f', '%.0f')
+    add_row('ROTATION_ANGLE', 'Rotation (°)', -180, 180, params.ROTATION_ANGLE, '%.0f', '%.1f')
 
-# Connect colormap radio buttons
-# colormap_radio.on_clicked(update_colormap)
-reverse_radio.on_clicked(update_direction)
-color_filter_radio.on_clicked(update_color_filter)
-enable_labels_radio.on_clicked(update_enable_labels)
+    row_count[0] += 0.5
+    state.control_panel.text(0.5, top_start - row_count[0] * spacing, 'LINE WIDTH', ha='center', fontsize=11, fontweight='bold', transform=state.control_panel.transAxes)
+    row_count[0] += 1.5
+    add_row('MIN_LINEWIDTH', 'Min width', 1, 20, params.MIN_LINEWIDTH, '%.1f', '%.2f')
+    add_row('MAX_LINEWIDTH', 'Max width', 10, 50, params.MAX_LINEWIDTH, '%.1f', '%.2f')
+    add_row('LINEWIDTH_EXPONENT', 'Exponent', 1, 8, params.LINEWIDTH_EXPONENT, '%.1f', '%.2f')
 
-# Export button callback
-def on_export_button_clicked(event):
-    """Handle export animation button click."""
-    export_animation_to_gif(params)
+    row_count[0] += 0.5
+    state.control_panel.text(0.5, top_start - row_count[0] * spacing, 'WEIGHT PARAMETERS', ha='center', fontsize=11, fontweight='bold', transform=state.control_panel.transAxes)
+    row_count[0] += 1.5
+    add_row('WEIGHT_BASE_OFFSET', 'Base offset', 0, 1, params.WEIGHT_BASE_OFFSET)
+    add_row('WEIGHT_AMPLITUDE', 'Amplitude', 0, 1, params.WEIGHT_AMPLITUDE)
+    add_row('WEIGHT_SIN_FREQ', 'Sin frequency', 0, 10, params.WEIGHT_SIN_FREQ, '%.1f', '%.2f')
+    add_row('WEIGHT_SIN_PHASE', 'Sin phase', -np.pi, np.pi, params.WEIGHT_SIN_PHASE)
+    add_row('WEIGHT_COS_FREQ', 'Cos frequency', 0, 10, params.WEIGHT_COS_FREQ, '%.1f', '%.2f')
+    add_row('WEIGHT_COS_PHASE', 'Cos phase', -np.pi, np.pi, params.WEIGHT_COS_PHASE)
+    add_row('WEIGHT_X_BLEND_MIN', 'X blend min', 0, 1, params.WEIGHT_X_BLEND_MIN)
+    add_row('WEIGHT_X_BLEND_MAX', 'X blend max', 0, 1, params.WEIGHT_X_BLEND_MAX)
 
-export_button.on_clicked(on_export_button_clicked)
+    row_count[0] += 0.5
+    state.control_panel.text(0.5, top_start - row_count[0] * spacing, 'DISPLAY', ha='center', fontsize=11, fontweight='bold', transform=state.control_panel.transAxes)
+    row_count[0] += 1.5
+    add_row('AXIS_LIMIT', 'Axis limit', 0.5, 2.0, params.AXIS_LIMIT)
+    add_row('FIG_SIZE_PX', 'Size (px)', 200, 2000, params.FIG_SIZE_PX, '%.0f', '%.0f')
+
+    row_count[0] += 0.5
+    state.control_panel.text(0.5, top_start - row_count[0] * spacing, 'ANIMATION', ha='center', fontsize=11, fontweight='bold', transform=state.control_panel.transAxes)
+    row_count[0] += 1.5
+    add_row('ANIMATION_SPEED', 'Speed', 0.1, 5.0, params.ANIMATION_SPEED, '%.2f', '%.2f')
+    add_row('ANIMATION_FRAMES', 'Frames', 10, 200, params.ANIMATION_FRAMES, '%.0f', '%.0f')
+    add_row('WAVE_WIDTH', 'Wave width', 0.05, 0.5, params.WAVE_WIDTH, '%.2f', '%.3f')
+    add_row('WAVE_BRIGHTNESS', 'Wave brightness', 1.0, 3.0, params.WAVE_BRIGHTNESS, '%.2f', '%.2f')
+
+    row_count[0] += 1.5
+    e_ax = plt.axes((0.25, top_start - row_count[0] * spacing - 0.02, 0.5, 0.04), figure=state.fig_controls)
+    state.export_button = Button(e_ax, 'Export Animation to GIF', color='lightblue', hovercolor='lightcyan')
+    state.export_button.on_clicked(lambda e: export_animation_to_gif(params))
 
 # ============================================================================
 # PARAMS FILE WATCHER
 # ============================================================================
 
-def watch_params_file():
-    """Background watcher to enqueue reloads when the JSON file changes."""
+def watch_params_file(state: UIState):
     last_mtime = os.path.getmtime(PARAMS_FILE) if os.path.exists(PARAMS_FILE) else None
-    while not params_watcher_stop.is_set():
+    while not state.params_watcher_stop.is_set():
         time.sleep(WATCH_INTERVAL_SEC)
-        if not plt.fignum_exists(fig_plot.number):
-            params_watcher_stop.set()
+        if state.fig_plot is not None and not plt.fignum_exists(state.fig_plot.number):
+            state.params_watcher_stop.set()
             break
         try:
-            current_mtime = os.path.getmtime(PARAMS_FILE)
-        except FileNotFoundError:
-            current_mtime = None
-        if current_mtime is None:
-            last_mtime = None
-            continue
-        if last_mtime is None or current_mtime > last_mtime:
-            new_params = load_parameters(PARAMS_FILE)
-            params_reload_queue.put(new_params)
-            last_mtime = current_mtime
+            mtime = os.path.getmtime(PARAMS_FILE)
+        except FileNotFoundError: mtime = None
+        if mtime and (last_mtime is None or mtime > last_mtime):
+            state.params_reload_queue.put(load_parameters(PARAMS_FILE))
+            last_mtime = mtime
 
-def start_params_watcher():
-    """Start the daemon watcher thread."""
-    watcher_thread = threading.Thread(target=watch_params_file, name="ParamsWatcher", daemon=True)
-    watcher_thread.start()
-    return watcher_thread
-
-def poll_params_queue(_event=None):
-    """Poll queued parameter updates and apply them on the main thread."""
-    # Drain queue to keep latest change only
-    latest_params = None
+def poll_params_queue(state: UIState):
+    latest = None
     try:
-        while True:
-            latest_params = params_reload_queue.get_nowait()
-    except queue.Empty:
-        pass
-    if latest_params is not None:
-        apply_params_to_ui(latest_params)
-    return True  # Keep timer alive
-
-def handle_close(_event):
-    """Signal the watcher thread to stop when windows close."""
-    params_watcher_stop.set()
-
-# Register close handlers so watcher exits cleanly
-fig_plot.canvas.mpl_connect('close_event', handle_close)
-# fig_controls.canvas.mpl_connect('close_event', handle_close)
+        while True: latest = state.params_reload_queue.get_nowait()
+    except queue.Empty: pass
+    if latest: apply_params_to_ui(state, latest)
+    return True
 
 # ============================================================================
-# COLOR HELPER FUNCTIONS
+# MAIN ENTRY POINT
 # ============================================================================
 
-try:
-    # Start watcher and timer-based poller (UI updates stay on main thread)
-    start_params_watcher()
-    poll_timer = fig_plot.canvas.new_timer(interval=WATCH_INTERVAL_MS)
-    poll_timer.add_callback(poll_params_queue)
-    poll_timer.start()
-    # Show controls window first, then the main figure
-    fig_controls.show()
-    fig_plot.show()
+def main():
+    params = load_parameters()
+    state = UIState(params)
+
+    create_ui(state)
+
+    # Start watcher
+    watcher = threading.Thread(target=watch_params_file, args=(state,), daemon=True)
+    watcher.start()
+
+    # Timer-based queue polling
+    if state.fig_plot:
+        timer = state.fig_plot.canvas.new_timer(interval=WATCH_INTERVAL_MS)
+        timer.add_callback(poll_params_queue, state)
+        timer.start()
+
+        state.fig_plot.canvas.mpl_connect('close_event', lambda e: state.params_watcher_stop.set())
+
+    if state.fig_controls:
+        state.fig_controls.show()
+    if state.fig_plot:
+        state.fig_plot.show()
     plt.show()
-except KeyboardInterrupt:
-    print("Keyboard interrupt. Exiting...")
-    plt.close('all')
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        print("Exiting...")
+        plt.close("all")
