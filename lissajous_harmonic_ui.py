@@ -26,7 +26,7 @@ WATCH_INTERVAL_MS = int(WATCH_INTERVAL_SEC * 1000)
 OUTPUT_DIR = 'renders'
 OUTPUT_BASENAME = 'lissajous'
 
-colormaps = ['winter', 'viridis', 'plasma', 'inferno', 'magma', 'coolwarm',
+colormaps = ['winter', 'viridis', 'plasma', 'inferno', 'magma', 'coolwarm', 
              'rainbow', 'turbo', 'jet', 'hot', 'cool', 'spring', 'summer', 'autumn']
 
 color_filter_options = [
@@ -172,7 +172,7 @@ def create_custom_colormap(color_stops: List[ColorStop], crayons=None, cyclical=
         resolved_stops.append({'position': cs.position, 'color': color_value, 'alpha': alpha_val})
 
     sorted_stops = sorted(resolved_stops, key=lambda x: x['position'])
-
+    
     if cyclical and len(sorted_stops) > 0:
         first_stop = sorted_stops[0]
         last_stop = sorted_stops[-1]
@@ -188,7 +188,7 @@ def create_custom_colormap(color_stops: List[ColorStop], crayons=None, cyclical=
             'color': first_stop['color'],
             'alpha': first_stop.get('alpha', 1.0),
         })
-
+    
     cdict: Dict[str, List[Tuple[float, float, float]]] = {'red': [], 'green': [], 'blue': [], 'alpha': []}
     for sd in sorted_stops:
         pos, color = sd['position'], sd['color']
@@ -196,21 +196,21 @@ def create_custom_colormap(color_stops: List[ColorStop], crayons=None, cyclical=
         try:
             rgb = hex_to_rgb(color)
         except ValueError:
-            rgb = hex_to_rgb('#0000ff')
+            rgb = hex_to_rgb("#0000ff")
         r, g, b = rgb[0], rgb[1], rgb[2]
         cdict['red'].append((pos, r, r))
         cdict['green'].append((pos, g, g))
         cdict['blue'].append((pos, b, b))
         cdict['alpha'].append((pos, alpha_val, alpha_val))
-
-    return LinearSegmentedColormap('custom', cdict)
+    
+    return LinearSegmentedColormap('custom', cdict)  # type: ignore[arg-type]
 
 def apply_color_filter_to_cmap(cmap, filter_name):
     """Return a colormap with a color-vision filter applied."""
     filter_key = (filter_name or 'none').lower()
     if filter_key == 'none':
         return cmap
-
+    
     colors = cmap(np.linspace(0, 1, 256))
     if filter_key == 'grayscale':
         luminance = np.dot(colors[:, :3], [0.299, 0.587, 0.114])
@@ -220,7 +220,7 @@ def apply_color_filter_to_cmap(cmap, filter_name):
         colors[:, :3] = np.clip(colors[:, :3] @ matrix.T, 0, 1)
     else:
         return cmap
-
+    
     return LinearSegmentedColormap.from_list(f"{cmap.name}_{filter_key}", colors)
 
 # ============================================================================
@@ -261,7 +261,7 @@ def calculate_max_x_position(params: LissajousParams):
         t = np.linspace(start_cycle * 2*np.pi, end_cycle * 2*np.pi, n_samples)
         if params.DRAW_REVERSE:
             t = t[::-1]
-
+        
         x = np.sin(params.A * t + params.DELTA)
         y = np.sin(params.B * t)
 
@@ -283,7 +283,7 @@ def build_point_zorders(num_points, z_segments: Optional[List[ZOrderSegment]], p
     """Build per-point z-order array using smooth cubic interpolation."""
     if not z_segments:
         return None
-
+    
     cleaned = sorted([s.model_copy() for s in z_segments], key=lambda s: s.position)
 
     max_x_pos = calculate_max_x_position(params)
@@ -293,7 +293,7 @@ def build_point_zorders(num_points, z_segments: Optional[List[ZOrderSegment]], p
                 seg.position = max_x_pos
                 cleaned = sorted(cleaned, key=lambda s: s.position)
                 break
-
+    
     if cleaned[0].position > 0.0:
         cleaned.insert(0, ZOrderSegment(position=0.0, z=cleaned[0].z))
     if cleaned[-1].position < 1.0:
@@ -303,7 +303,7 @@ def build_point_zorders(num_points, z_segments: Optional[List[ZOrderSegment]], p
     positions = np.array([s.position for s in cleaned])
     z_values = np.array([s.z for s in cleaned])
     point_positions = np.linspace(0.0, 1.0, num_points, endpoint=True)
-
+    
     if len(positions) >= 4:
         interp_func = interp1d(positions, z_values, kind='cubic', bounds_error=False, fill_value='extrapolate')
         z_orders = interp_func(point_positions)
@@ -313,7 +313,7 @@ def build_point_zorders(num_points, z_segments: Optional[List[ZOrderSegment]], p
         z_orders = interp_func(point_positions)
     else:
         z_orders = np.interp(point_positions, positions, z_values)
-
+    
     return z_orders
 
 # ============================================================================
@@ -351,7 +351,7 @@ def update_plot(state: UIState, wave_position=None):
     t = np.linspace(start_cycle * 2*np.pi, end_cycle * 2*np.pi, n_samples)
     if params.DRAW_REVERSE:
         t = t[::-1]
-
+    
     x = np.sin(params.A * t + params.DELTA)
     y = np.sin(params.B * t)
 
@@ -364,15 +364,15 @@ def update_plot(state: UIState, wave_position=None):
     clip_mask = (normalized_position >= params.CLIP_START) & (normalized_position <= params.CLIP_END)
     x_clipped, y_clipped, t_clipped = x[clip_mask], y[clip_mask], t[clip_mask]
     position_clipped = normalized_position[clip_mask]
-
+    
     if params.CUSTOM_COLORS and len(params.CUSTOM_COLORS) >= 2:
         cmap = create_custom_colormap(params.CUSTOM_COLORS, params.CRAYONS, cyclical=True)
     else:
         cmap = plt.get_cmap(params.COLORMAP)
-
+    
     cmap = apply_color_filter_to_cmap(cmap, params.COLOR_FILTER)
     c = position_clipped
-
+    
     final_colors = cmap(c)
     if wave_position is not None:
         distances = np.abs(c - wave_position)
@@ -432,7 +432,7 @@ def save_render_outputs(fig, params: LissajousParams):
         try:
             resampling = Image.Resampling.LANCZOS # type: ignore
         except AttributeError:
-            resampling = Image.LANCZOS
+            resampling = Image.LANCZOS # type: ignore
 
         if os.path.exists(transparent_png):
             with Image.open(transparent_png) as img:
@@ -444,13 +444,13 @@ def save_render_outputs(fig, params: LissajousParams):
                 variant_dir = os.path.join(OUTPUT_DIR, variant_name)
                 os.makedirs(variant_dir, exist_ok=True)
                 variant_base = os.path.join(variant_dir, OUTPUT_BASENAME)
-
+                        
                 v_img = img
                 if variant_name == 'white_on_black':
                     v_img = convert_curve_to_color(img, (255, 255, 255))
                 elif variant_name == 'black_on_white':
                     v_img = convert_curve_to_color(img, (0, 0, 0))
-
+                        
                 if resolved_bg is None:
                     v_img.save(f"{variant_base}.png", format='PNG')
                 else:
@@ -477,7 +477,7 @@ def save_render_outputs(fig, params: LissajousParams):
                     fav_bg.paste(fav_res, (0, 0), fav_res)
                     fav_bg.save(os.path.join(variant_dir, "favicon.ico"), format='ICO', sizes=[(s, s) for s in params.FAVICON_SIZES_PX])
 
-                # Default favicon in root
+            # Default favicon in root
             bg_color = get_bg_color(params)
             fav_size = max(params.FAVICON_SIZES_PX)
             fav_res = img.resize((fav_size, fav_size), resample=resampling)
@@ -503,7 +503,7 @@ def _generate_plot_on_axis(target_ax, params: LissajousParams, wave_position=Non
     t = np.linspace(start_cycle * 2*np.pi, end_cycle * 2*np.pi, n_samples)
     if params.DRAW_REVERSE:
         t = t[::-1]
-
+    
     x = np.sin(params.A * t + params.DELTA)
     y = np.sin(params.B * t)
 
@@ -516,15 +516,15 @@ def _generate_plot_on_axis(target_ax, params: LissajousParams, wave_position=Non
     clip_mask = (normalized_position >= params.CLIP_START) & (normalized_position <= params.CLIP_END)
     x_clipped, y_clipped, t_clipped = x[clip_mask], y[clip_mask], t[clip_mask]
     position_clipped = normalized_position[clip_mask]
-
+    
     if params.CUSTOM_COLORS and len(params.CUSTOM_COLORS) >= 2:
         cmap = create_custom_colormap(params.CUSTOM_COLORS, params.CRAYONS, cyclical=True)
     else:
         cmap = plt.get_cmap(params.COLORMAP)
-
+    
     cmap = apply_color_filter_to_cmap(cmap, params.COLOR_FILTER)
     c = position_clipped
-
+    
     final_colors = cmap(c)
     if wave_position is not None:
         distances = np.abs(c - wave_position)
@@ -552,7 +552,7 @@ def _generate_plot_on_axis(target_ax, params: LissajousParams, wave_position=Non
         sort_indices = np.argsort(z_orders)
         for idx in sort_indices:
             target_ax.scatter(x_clipped[idx], y_clipped[idx], c=[tuple(final_colors[idx])], s=[marker_sizes[idx]], edgecolors='none', antialiased=True, zorder=float(z_orders[idx]))
-
+    
     target_ax.set_aspect("equal", adjustable="box")
     target_ax.set_xlim(-params.AXIS_LIMIT, params.AXIS_LIMIT)
     target_ax.set_ylim(-params.AXIS_LIMIT, params.AXIS_LIMIT)
@@ -581,7 +581,7 @@ def export_animation_to_gif(params: LissajousParams):
     frames_count = int(params.ANIMATION_FRAMES)
     speed = params.ANIMATION_SPEED
     print(f"Generating {frames_count} frames for animation...")
-
+    
     frames = []
     for i in range(frames_count):
         if i % 10 == 0: print(f"  Frame {i+1}/{frames_count}...")
@@ -606,11 +606,11 @@ def on_hover(event, state: UIState):
             state.hover_annotation.set_visible(False)
             if ax is not None: ax.figure.canvas.draw_idle()
         return
-
+    
     pd = state.point_data
     if pd['x'] is None or pd['y'] is None or pd['colors'] is None or pd['positions'] is None or event.xdata is None or event.ydata is None:
         return
-
+    
     distances = np.sqrt((pd['x'] - event.xdata)**2 + (pd['y'] - event.ydata)**2)
     threshold = state.params.AXIS_LIMIT * 2 * 0.02
     min_idx = np.argmin(distances)
@@ -620,7 +620,7 @@ def on_hover(event, state: UIState):
             state.hover_annotation.set_visible(False)
             ax.figure.canvas.draw_idle()
         return
-
+    
     x_val, y_val = pd['x'][min_idx], pd['y'][min_idx]
     c_rgba = pd['colors'][min_idx]
     c_hex = '#{:02x}{:02x}{:02x}'.format(int(c_rgba[0]*255), int(c_rgba[1]*255), int(c_rgba[2]*255))
@@ -628,7 +628,7 @@ def on_hover(event, state: UIState):
     label_text = (f"Position: {pd['positions'][min_idx]:.2%}\n"
                   f"Color: {c_hex}\n"
                   f"RGBA: ({c_rgba[0]:.3f}, {c_rgba[1]:.3f}, {c_rgba[2]:.3f}, {c_rgba[3]:.3f})\n"
-                  f"Z-order: {pd['z_orders'][min_idx]:.3f}\n"
+                  f"Z-order: {pd['z_orders'][min_idx]:.3f}" if pd['z_orders'] is not None else ""
         f"X: {x_val:.4f}\n"
                   f"Y: {y_val:.4f}")
 
@@ -894,5 +894,5 @@ if __name__ == "__main__":
     try:
         main()
     except KeyboardInterrupt:
-        print("Exiting...")
-        plt.close("all")
+            print("Exiting...")
+            plt.close("all")
