@@ -11,7 +11,7 @@ import threading
 import time
 import io
 import argparse
-from PIL import Image
+from PIL import Image, ImageDraw
 import imageio  # type: ignore
 from typing import Dict, List, Tuple, Optional, Any, Union
 from pydantic import BaseModel, Field
@@ -428,6 +428,35 @@ def convert_curve_to_color(img, target_color):
     return Image.fromarray(new_array, "RGBA")
 
 
+def add_rounded_corners(img: Image.Image, corner_radius: float) -> Image.Image:
+    """Add rounded corners to an image by applying a mask.
+    
+    Args:
+        img: PIL Image to round corners on
+        corner_radius: Radius of the rounded corners (in pixels)
+        
+    Returns:
+        Image with rounded corners applied
+    """
+    width, height = img.size
+    # Create a mask with rounded corners
+    mask = Image.new("L", (width, height), 0)
+    draw = ImageDraw.Draw(mask)
+    # Draw a rounded rectangle filled with white
+    draw.rounded_rectangle(
+        [(0, 0), (width, height)],
+        radius=int(corner_radius),
+        fill=255
+    )
+    # Apply the mask to the alpha channel
+    if img.mode == "RGBA":
+        img.putalpha(mask)
+    else:
+        img = img.convert("RGBA")
+        img.putalpha(mask)
+    return img
+
+
 def get_figsize(params: LissajousParams) -> Tuple[float, float]:
     """Calculate figure size in inches from params.
     
@@ -648,12 +677,19 @@ def save_render_outputs(fig, params: LissajousParams):
 
                 if resolved_bg is not None:
                     fav_size = max(params.FAVICON_SIZES_PX)
-                    fav_res = v_img.resize((fav_size, fav_size), resample=resampling)
+                    # Render at higher resolution (3x) for better quality, then downscale
+                    high_res_size = fav_size * 5
+                    fav_res_high = v_img.resize((high_res_size, high_res_size), resample=resampling)
                     bg_rgb = tuple(int(c * 255) for c in hex_to_rgb(resolved_bg)) + (
                         255,
                     )
-                    fav_bg = Image.new("RGBA", (fav_size, fav_size), bg_rgb)
-                    fav_bg.paste(fav_res, (0, 0), fav_res)
+                    fav_bg_high = Image.new("RGBA", (high_res_size, high_res_size), bg_rgb)
+                    fav_bg_high.paste(fav_res_high, (0, 0), fav_res_high)
+                    # Add rounded corners to favicon background at high resolution
+                    corner_radius_high = high_res_size * 0.20
+                    fav_bg_high = add_rounded_corners(fav_bg_high, corner_radius_high)
+                    # Downscale to final size for better quality
+                    fav_bg = fav_bg_high.resize((fav_size, fav_size), resample=resampling)
                     favicon_path = os.path.join(variant_dir, "favicon.ico")
                     fav_bg.save(
                         favicon_path,
@@ -665,10 +701,17 @@ def save_render_outputs(fig, params: LissajousParams):
             # Default favicon in root
             bg_color = get_bg_color(params)
             fav_size = max(params.FAVICON_SIZES_PX)
-            fav_res = img.resize((fav_size, fav_size), resample=resampling)
+            # Render at higher resolution (3x) for better quality, then downscale
+            high_res_size = fav_size * 3
+            fav_res_high = img.resize((high_res_size, high_res_size), resample=resampling)
             bg_rgb = tuple(int(c * 255) for c in hex_to_rgb(bg_color)) + (255,)
-            root_fav_bg = Image.new("RGBA", (fav_size, fav_size), bg_rgb)
-            root_fav_bg.paste(fav_res, (0, 0), fav_res)
+            root_fav_bg_high = Image.new("RGBA", (high_res_size, high_res_size), bg_rgb)
+            root_fav_bg_high.paste(fav_res_high, (0, 0), fav_res_high)
+            # Add rounded corners to favicon background at high resolution
+            corner_radius_high = high_res_size * 0.12  # 12% of size for rounded corners
+            root_fav_bg_high = add_rounded_corners(root_fav_bg_high, corner_radius_high)
+            # Downscale to final size for better quality
+            root_fav_bg = root_fav_bg_high.resize((fav_size, fav_size), resample=resampling)
             root_favicon_path = os.path.join(OUTPUT_DIR, "favicon.ico")
             root_fav_bg.save(
                 root_favicon_path,
