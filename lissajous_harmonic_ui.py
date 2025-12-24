@@ -71,6 +71,7 @@ class LissajousParams(BaseModel):
     A: float = 2.0
     B: float = 3.0
     DELTA: float = np.pi / 4
+    DELTA_Y: float = 0.0
     CYCLES: List[float] = [0.0, 1.0]
     N_SAMPLES: int = 6000
     SAMPLE_MULTIPLIER: float = 2.0
@@ -79,6 +80,7 @@ class LissajousParams(BaseModel):
     ROTATION_ANGLE: float = -90.0
     COLORMAP: str = "winter"
     COLOR_FILTER: str = "none"
+    COLOR_OFFSET: float = 0.0  # Offset for color mapping [0, 1], wraps around
     DRAW_REVERSE: bool = False
     CRAYONS: Dict[str, str] = Field(default_factory=dict)
     CUSTOM_COLORS: Optional[List[ColorStop]] = None
@@ -212,12 +214,12 @@ def create_custom_colormap(color_stops: List[ColorStop], crayons=None, cyclical=
     sample_positions = np.linspace(0.0, 1.0, n_samples)
     
     # Use cubic interpolation for smooth color transitions
-    if len(positions) >= 4:
-        interp_kind = "cubic"
-    elif len(positions) >= 2:
-        interp_kind = "quadratic" if len(positions) >= 3 else "linear"
-    else:
-        interp_kind = "linear"
+    # if len(positions) >= 4:
+    #     interp_kind = "cubic"
+    # elif len(positions) >= 2:
+    #     interp_kind = "quadratic" if len(positions) >= 3 else "linear"
+    # else:
+    interp_kind = "linear"
     
     # Interpolate RGB channels and alpha separately
     interp_r = interp1d(positions, rgb_colors[:, 0], kind=interp_kind, 
@@ -310,7 +312,7 @@ def calculate_max_x_position(params: LissajousParams):
             t = t[::-1]
 
         x = np.sin(params.A * t + params.DELTA)
-        y = np.sin(params.B * t)
+        y = np.sin(params.B * t + params.DELTA_Y)
 
         if params.ROTATION_ANGLE != 0:
             angle_rad = np.deg2rad(params.ROTATION_ANGLE)
@@ -500,7 +502,8 @@ def update_plot(state: UIState, wave_position=None):
         print(f"Using built-in colormap: {params.COLORMAP}")
 
     cmap = apply_color_filter_to_cmap(cmap, params.COLOR_FILTER)
-    c = position_clipped
+    # Apply color offset with wrapping
+    c = (position_clipped + params.COLOR_OFFSET) % 1.0
 
     final_colors = cmap(c)
     if wave_position is not None:
@@ -731,7 +734,8 @@ def _generate_plot_on_axis(target_ax, params: LissajousParams, wave_position=Non
         cmap = plt.get_cmap(params.COLORMAP)
 
     cmap = apply_color_filter_to_cmap(cmap, params.COLOR_FILTER)
-    c = position_clipped
+    # Apply color offset with wrapping
+    c = (position_clipped + params.COLOR_OFFSET) % 1.0
 
     final_colors = cmap(c)
     if wave_position is not None:
@@ -995,7 +999,7 @@ def main(save_gif: bool = False, save_renders: bool = True):
     print("Lissajous Curve Generator - Starting")
     print("=" * 60)
     params = load_parameters()
-    print(f"Loaded parameters: A={params.A}, B={params.B}, DELTA={params.DELTA:.4f}")
+    print(f"Loaded parameters: A={params.A}, B={params.B}, DELTA={params.DELTA:.4f}, DELTA_Y={params.DELTA_Y:.4f}")
     state = UIState(params, save_gif=save_gif, save_renders=save_renders)
     if save_gif:
         print("GIF export enabled")

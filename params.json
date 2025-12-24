@@ -2,13 +2,15 @@
   "A": 2.0,
   "B": 3.0,
   "DELTA": 0.7853981633974483,
-  "N_SAMPLES": 4000,
+  "DELTA_Y": 0.0,
+  "N_SAMPLES": 5000,
   "SAMPLE_MULTIPLIER": 1.0,
   "CLIP_START": 0.0,
   "CLIP_END": 1.0,
   "ROTATION_ANGLE": -90.0,
   "COLORMAP": "hot",
   "COLOR_FILTER": "none",
+  "COLOR_OFFSET": 0.04,
   "DRAW_REVERSE": false,
   "CRAYONS": {
     "blue": "#0182e4",
@@ -30,41 +32,41 @@
       "color": "CRAYONS.green"
     },
     {
-      "position": 0.05,
+      "position": 0.06,
       "color": "CRAYONS.light_green"
     },
     {
-      "position": 0.086,
+      "position": 0.12,
       "color": "CRAYONS.green"
     },
     {
-      "position": 0.15,
+      "position": 0.16,
       "color": "CRAYONS.dark_green"
     },
     {
-      "position": 0.295,
+      "position": 0.38,
       "color": "CRAYONS.xdark_blue"
     },
     {
-      "position": 0.75,
+      "position": 0.82,
       "color": "CRAYONS.dark_blue"
     },
     {
-      "position": 0.8,
+      "position": 0.85,
       "color": "CRAYONS.blue"
     },
     {
-      "position": 0.83,
+      "position": 0.90,
       "color": "CRAYONS.light_blue"
     },
     {
-      "position": 0.92,
+      "position": 0.97,
       "color": "CRAYONS.green"
     }
   ],
   "FIG_SIZE_PX": 1000,
-  "MIN_LINEWIDTH": 5.0,
-  "MAX_LINEWIDTH": 15.0,
+  "MIN_LINEWIDTH": 4.5,
+  "MAX_LINEWIDTH": 14.0,
   "LINEWIDTH_EXPONENT": 1.0,
   "WEIGHT_BASE_OFFSET": 0.845,
   "WEIGHT_AMPLITUDE": 0.2,
@@ -76,7 +78,6 @@
   "WEIGHT_X_BLEND_MAX": 0.689,
   "AXIS_LIMIT": 1.5,
   "Z_ORDER_SEGMENTS": [
-
     {
       "position": 0.053,
       "z": 2.0
