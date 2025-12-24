@@ -83,6 +83,7 @@ class LissajousParams(BaseModel):
     CRAYONS: Dict[str, str] = Field(default_factory=dict)
     CUSTOM_COLORS: Optional[List[ColorStop]] = None
     FIG_SIZE_PX: int = 800
+    DPI: int = 300
     MIN_LINEWIDTH: float = 4.0
     MAX_LINEWIDTH: float = 30.0
     LINEWIDTH_EXPONENT: float = 4.0
@@ -101,7 +102,7 @@ class LissajousParams(BaseModel):
     WAVE_WIDTH: float = 0.15
     WAVE_BRIGHTNESS: float = 1.5
     GLOBAL_ALPHA: float = 1.0
-    ENABLE_LABELS: bool = False
+    ENABLE_POINT_LABELS: bool = False
     ICON_SIZES_PX: List[int] = [16, 32, 64, 96, 128, 256, 512]
     FAVICON_SIZES_PX: List[int] = [16, 32, 48]
     OUTPUT_BACKGROUNDS: Dict[str, Optional[str]] = {
@@ -116,13 +117,17 @@ class LissajousParams(BaseModel):
 class UIState:
     """Holds the mutable UI state and references to avoid globals."""
 
-    def __init__(self, params: LissajousParams, save_gif: bool = False):
+    def __init__(self, params: LissajousParams, save_gif: bool = False, save_renders: bool = True):
         self.params = params
         self.fig_plot: Figure = None  # type: ignore
         self.ax: plt.Axes = None  # type: ignore
         self.params_reload_queue: queue.Queue = queue.Queue()
         self.params_watcher_stop = threading.Event()
         self.save_gif = save_gif
+        self.save_renders = save_renders
+        # For hover labels
+        self.point_data: Optional[Dict[str, np.ndarray]] = None
+        self.hover_annotation: Optional[Any] = None
 
 
 # ============================================================================
@@ -153,6 +158,7 @@ def resolve_color_reference(color, crayons):
 
 def create_custom_colormap(color_stops: List[ColorStop], crayons=None, cyclical=True):
     """Create a custom colormap from color stops."""
+    print(f"Creating custom colormap with {len(color_stops)} color stops (cyclical={cyclical})")
     crayons = crayons or {}
     resolved_stops = []
     for cs in color_stops:
@@ -213,6 +219,8 @@ def apply_color_filter_to_cmap(cmap, filter_name):
     filter_key = (filter_name or "none").lower()
     if filter_key == "none":
         return cmap
+    
+    print(f"Applying color filter: {filter_key}")
 
     colors = cmap(np.linspace(0, 1, 256))
     if filter_key == "grayscale":
@@ -237,6 +245,7 @@ def save_parameters(params: LissajousParams, filename=PARAMS_FILE):
     try:
         with open(filename, "w") as f:
             f.write(params.model_dump_json(indent=2))
+        print(f"Parameters saved successfully to '{filename}'")
     except Exception as e:
         print(f"Error saving parameters: {e}")
 
@@ -250,7 +259,9 @@ def load_parameters(filename=PARAMS_FILE) -> LissajousParams:
     try:
         with open(filename, "r") as f:
             data = json.load(f)
-            return LissajousParams(**data)
+        params = LissajousParams(**data)
+        print(f"Parameters loaded successfully from '{filename}'")
+        return params
     except Exception as e:
         print(f"Error loading parameters from '{filename}': {e}, using defaults")
         return LissajousParams()
@@ -266,6 +277,7 @@ def calculate_max_x_position(params: LissajousParams):
     try:
         start_cycle, end_cycle = params.CYCLES[0], params.CYCLES[1]
         n_samples = 10000
+        print(f"Calculating max x position: cycles=[{start_cycle}, {end_cycle}], samples={n_samples}")
         t = np.linspace(start_cycle * 2 * np.pi, end_cycle * 2 * np.pi, n_samples)
         if params.DRAW_REVERSE:
             t = t[::-1]
@@ -284,7 +296,9 @@ def calculate_max_x_position(params: LissajousParams):
         )
         x_clipped, pos_clipped = x[clip_mask], normalized_position[clip_mask]
 
-        return float(pos_clipped[np.argmax(x_clipped)])
+        max_pos = float(pos_clipped[np.argmax(x_clipped)])
+        print(f"Max x position calculated: {max_pos:.6f}")
+        return max_pos
     except Exception as e:
         print(f"Error calculating max x position: {e}")
         return None
@@ -295,7 +309,10 @@ def build_point_zorders(
 ):
     """Build per-point z-order array using smooth cubic interpolation."""
     if not z_segments:
+        print(f"No z-order segments provided, using default ordering for {num_points} points")
         return None
+    
+    print(f"Building z-orders for {num_points} points from {len(z_segments)} segments")
 
     cleaned = sorted([s.model_copy() for s in z_segments], key=lambda s: s.position)
 
@@ -334,6 +351,8 @@ def build_point_zorders(
         z_orders = interp_func(point_positions)
     else:
         z_orders = np.interp(point_positions, positions, z_values)
+    
+    print(f"Z-order interpolation complete: min={z_orders.min():.3f}, max={z_orders.max():.3f}")
 
     return z_orders
 
@@ -362,14 +381,31 @@ def convert_curve_to_color(img, target_color):
     return Image.fromarray(new_array, "RGBA")
 
 
+def get_figsize(params: LissajousParams) -> Tuple[float, float]:
+    """Calculate figure size in inches from params.
+    
+    Args:
+        params: LissajousParams instance containing FIG_SIZE_PX and DPI
+        
+    Returns:
+        Tuple of (width, height) in inches
+    """
+    size_inches = params.FIG_SIZE_PX / params.DPI
+    return (size_inches, size_inches)
+
+
 def update_plot(state: UIState, wave_position=None):
     """Generate and update the Lissajous curve plot."""
     params = state.params
     ax = state.ax
     if ax is None:
+        print("Warning: Cannot update plot - axis is None")
         return
 
+    print(f"Updating plot (wave_position={wave_position}, samples={params.N_SAMPLES}, A={params.A}, B={params.B})")
     ax.clear()
+    # Clear hover annotation when plot is cleared
+    state.hover_annotation = None
     bg_color = get_bg_color(params)
     ax.set_facecolor(bg_color)
 
@@ -393,13 +429,16 @@ def update_plot(state: UIState, wave_position=None):
     )
     x_clipped, y_clipped, t_clipped = x[clip_mask], y[clip_mask], t[clip_mask]
     position_clipped = normalized_position[clip_mask]
+    print(f"After clipping: {len(x_clipped)} points (clip range: [{params.CLIP_START}, {params.CLIP_END}])")
 
     if params.CUSTOM_COLORS and len(params.CUSTOM_COLORS) >= 2:
         cmap = create_custom_colormap(
             params.CUSTOM_COLORS, params.CRAYONS, cyclical=True
         )
+        print(f"Using custom colormap with {len(params.CUSTOM_COLORS)} color stops")
     else:
         cmap = plt.get_cmap(params.COLORMAP)
+        print(f"Using built-in colormap: {params.COLORMAP}")
 
     cmap = apply_color_filter_to_cmap(cmap, params.COLOR_FILTER)
     c = position_clipped
@@ -433,6 +472,7 @@ def update_plot(state: UIState, wave_position=None):
     )
 
     z_orders = build_point_zorders(len(x_clipped), params.Z_ORDER_SEGMENTS, params)
+    print(f"Rendering {len(x_clipped)} points with marker sizes: min={marker_sizes.min():.1f}, max={marker_sizes.max():.1f}")
 
     if z_orders is None:
         ax.scatter(
@@ -456,24 +496,45 @@ def update_plot(state: UIState, wave_position=None):
                 zorder=float(z_orders[idx]),
             )
 
+    # Store point data for hover labels if enabled
+    if params.ENABLE_POINT_LABELS:
+        state.point_data = {
+            "x": x_clipped.copy(),
+            "y": y_clipped.copy(),
+            "position": position_clipped.copy(),
+            "t": t_clipped.copy(),
+        }
+    else:
+        state.point_data = None
+        if state.hover_annotation:
+            state.hover_annotation.set_visible(False)
+    
     ax.set_aspect("equal", adjustable="box")
     ax.set_xlim(-params.AXIS_LIMIT, params.AXIS_LIMIT)
     ax.set_ylim(-params.AXIS_LIMIT, params.AXIS_LIMIT)
     ax.axis("off")
+    if state.fig_plot:
+        state.fig_plot.set_dpi(params.DPI)
+        state.fig_plot.set_size_inches(*get_figsize(params))
+    print(f"Plot updated: axis_limit={params.AXIS_LIMIT}, rotation={params.ROTATION_ANGLE}°")
     ax.figure.canvas.draw_idle()
-    save_render_outputs(ax.figure, params)
+    if state.save_renders:
+        save_render_outputs(ax.figure, params)
 
 
 def save_render_outputs(fig, params: LissajousParams):
     """Save current render to SVG/PNG variants and generate favicons/icons."""
     try:
+        print(f"Saving render outputs to '{OUTPUT_DIR}' directory...")
         os.makedirs(OUTPUT_DIR, exist_ok=True)
         save_kwargs = dict(bbox_inches="tight", pad_inches=0)
         base_path = os.path.join(OUTPUT_DIR, OUTPUT_BASENAME)
 
         fig.savefig(f"{base_path}.svg", format="svg", **save_kwargs)
+        print(f"  Saved: {base_path}.svg")
         transparent_png = f"{base_path}_transparent.png"
         fig.savefig(transparent_png, format="png", transparent=True, **save_kwargs)
+        print(f"  Saved: {transparent_png}")
 
         # Resampling method handling
         try:
@@ -486,11 +547,13 @@ def save_render_outputs(fig, params: LissajousParams):
                 img = img.convert("RGBA")
             img_w, img_h = img.size
 
+            print(f"  Processing {len(params.OUTPUT_BACKGROUNDS)} background variants...")
             for variant_name, bg_spec in params.OUTPUT_BACKGROUNDS.items():
                 resolved_bg = resolve_background_color(bg_spec)
                 variant_dir = os.path.join(OUTPUT_DIR, variant_name)
                 os.makedirs(variant_dir, exist_ok=True)
                 variant_base = os.path.join(variant_dir, OUTPUT_BASENAME)
+                print(f"    Variant: {variant_name} (bg={bg_spec})")
 
                 v_img = img
                 if variant_name == "white_on_black":
@@ -508,6 +571,7 @@ def save_render_outputs(fig, params: LissajousParams):
                     bg_img.paste(v_img, (0, 0), v_img)
                     bg_img.save(f"{variant_base}.png", format="PNG")
 
+                print(f"      Generating {len(params.ICON_SIZES_PX)} icon sizes...")
                 for size in params.ICON_SIZES_PX:
                     resized = v_img.resize((size, size), resample=resampling)
                     if resolved_bg is None:
@@ -528,11 +592,13 @@ def save_render_outputs(fig, params: LissajousParams):
                     )
                     fav_bg = Image.new("RGBA", (fav_size, fav_size), bg_rgb)
                     fav_bg.paste(fav_res, (0, 0), fav_res)
+                    favicon_path = os.path.join(variant_dir, "favicon.ico")
                     fav_bg.save(
-                        os.path.join(variant_dir, "favicon.ico"),
+                        favicon_path,
                         format="ICO",
                         sizes=[(s, s) for s in params.FAVICON_SIZES_PX],
                     )
+                    print(f"      Saved favicon: {favicon_path}")
 
             # Default favicon in root
             bg_color = get_bg_color(params)
@@ -541,11 +607,14 @@ def save_render_outputs(fig, params: LissajousParams):
             bg_rgb = tuple(int(c * 255) for c in hex_to_rgb(bg_color)) + (255,)
             root_fav_bg = Image.new("RGBA", (fav_size, fav_size), bg_rgb)
             root_fav_bg.paste(fav_res, (0, 0), fav_res)
+            root_favicon_path = os.path.join(OUTPUT_DIR, "favicon.ico")
             root_fav_bg.save(
-                os.path.join(OUTPUT_DIR, "favicon.ico"),
+                root_favicon_path,
                 format="ICO",
                 sizes=[(s, s) for s in params.FAVICON_SIZES_PX],
             )
+            print(f"  Saved root favicon: {root_favicon_path}")
+            print(f"Render outputs saved successfully")
     except Exception as e:
         print(f"Error saving render outputs: {e}")
 
@@ -650,10 +719,11 @@ def _generate_plot_on_axis(target_ax, params: LissajousParams, wave_position=Non
     target_ax.axis("off")
 
 
-def generate_animation_frame(params: LissajousParams, frame_num, total_frames, dpi=300):
+def generate_animation_frame(params: LissajousParams, frame_num, total_frames):
     wave_position = frame_num / total_frames
-    fig_size_px = params.FIG_SIZE_PX
-    temp_fig = Figure(figsize=(fig_size_px / dpi, fig_size_px / dpi), dpi=dpi)
+    if frame_num % 10 == 0 and frame_num > 0:
+        print(f"    Generating frame {frame_num}/{total_frames} (wave_position={wave_position:.3f})")
+    temp_fig = Figure(figsize=get_figsize(params), dpi=params.DPI)
     bg_color = get_bg_color(params)
     temp_fig.patch.set_facecolor(bg_color)
     canvas = FigureCanvasAgg(temp_fig)
@@ -668,7 +738,7 @@ def generate_animation_frame(params: LissajousParams, frame_num, total_frames, d
         bbox_inches="tight",
         pad_inches=0,
         facecolor=bg_color,
-        dpi=dpi,
+        dpi=params.DPI,
     )
     buf.seek(0)
     img = Image.open(buf).convert("RGBA")
@@ -680,7 +750,7 @@ def generate_animation_frame(params: LissajousParams, frame_num, total_frames, d
 def export_animation_to_gif(params: LissajousParams):
     frames_count = int(params.ANIMATION_FRAMES)
     speed = params.ANIMATION_SPEED
-    print(f"Generating {frames_count} frames for animation...")
+    print(f"Starting animation export: {frames_count} frames at {speed}x speed...")
 
     frames = []
     for i in range(frames_count):
@@ -691,9 +761,9 @@ def export_animation_to_gif(params: LissajousParams):
     duration = 1.0 / (frames_count * speed)
     output_path = os.path.join(OUTPUT_DIR, f"{OUTPUT_BASENAME}_animation.gif")
     os.makedirs(OUTPUT_DIR, exist_ok=True)
-    print(f"Exporting GIF to {output_path}...")
+    print(f"Exporting GIF to {output_path} (duration={duration:.4f}s per frame, total={duration*frames_count:.2f}s)...")
     imageio.mimsave(output_path, frames, duration=duration, loop=0)
-    print(f"Animation exported successfully!")
+    print(f"Animation exported successfully! ({len(frames)} frames, {os.path.getsize(output_path) / 1024 / 1024:.2f} MB)")
 
 
 # ============================================================================
@@ -703,16 +773,79 @@ def export_animation_to_gif(params: LissajousParams):
 
 def apply_params_to_ui(state: UIState, new_params: LissajousParams):
     """Update the plot with new parameters from file."""
+    print(f"Applying new parameters to UI (fig_size={new_params.FIG_SIZE_PX}px, dpi={new_params.DPI})")
     state.params = new_params
     if state.fig_plot:
-        dpi = state.fig_plot.get_dpi()
-        size_in = new_params.FIG_SIZE_PX / dpi
-        state.fig_plot.set_size_inches(size_in, size_in, forward=True)
+        state.fig_plot.set_dpi(new_params.DPI)
+        state.fig_plot.set_size_inches(*get_figsize(new_params), forward=True)
+        print(f"  Figure size updated: {get_figsize(new_params)[0]:.2f} inches @ {new_params.DPI} DPI")
     update_plot(state)
 
     # Export GIF if requested when parameters are updated from file
     if state.save_gif:
+        print("  GIF export requested, generating animation...")
         export_animation_to_gif(new_params)
+
+
+# ============================================================================
+# HOVER LABEL HANDLERS
+# ============================================================================
+
+
+def on_hover(event, state: UIState):
+    """Handle mouse hover events to show point labels."""
+    if not state.params.ENABLE_POINT_LABELS or state.point_data is None:
+        return
+    
+    if event.inaxes != state.ax:
+        if state.hover_annotation:
+            state.hover_annotation.set_visible(False)
+            state.fig_plot.canvas.draw_idle()
+        return
+    
+    # Find nearest point
+    x_data = state.point_data["x"]
+    y_data = state.point_data["y"]
+    position_data = state.point_data["position"]
+    t_data = state.point_data["t"]
+    
+    # Calculate distances from mouse to all points
+    dx = x_data - event.xdata
+    dy = y_data - event.ydata
+    distances = np.sqrt(dx**2 + dy**2)
+    
+    # Find nearest point within reasonable distance (5% of axis limit)
+    threshold = state.params.AXIS_LIMIT * 0.05
+    nearest_idx = np.argmin(distances)
+    
+    if distances[nearest_idx] < threshold:
+        x_point = x_data[nearest_idx]
+        y_point = y_data[nearest_idx]
+        pos = position_data[nearest_idx]
+        t_val = t_data[nearest_idx]
+        
+        # Create or update annotation
+        if state.hover_annotation is None:
+            state.hover_annotation = state.ax.annotate(
+                "",
+                xy=(x_point, y_point),
+                xytext=(10, 10),
+                textcoords="offset points",
+                bbox=dict(boxstyle="round,pad=0.3", facecolor="white", alpha=0.8, edgecolor="black"),
+                arrowprops=dict(arrowstyle="->", connectionstyle="arc3,rad=0"),
+                fontsize=9,
+            )
+        
+        # Update annotation text and position
+        label_text = f"pos: {pos:.3f}\nt: {t_val:.3f}\nx: {x_point:.3f}\ny: {y_point:.3f}"
+        state.hover_annotation.set_text(label_text)
+        state.hover_annotation.xy = (x_point, y_point)
+        state.hover_annotation.set_visible(True)
+    else:
+        if state.hover_annotation:
+            state.hover_annotation.set_visible(False)
+    
+    state.fig_plot.canvas.draw_idle()
 
 
 # ============================================================================
@@ -723,15 +856,20 @@ def apply_params_to_ui(state: UIState, new_params: LissajousParams):
 def create_ui(state: UIState):
     """Create the plot figure."""
     params = state.params
-    dpi = 300
-    fig_size_px = params.FIG_SIZE_PX
+    print(f"Creating UI: figure size={params.FIG_SIZE_PX}px, DPI={params.DPI}")
     state.fig_plot = plt.figure(
-        "Lissajous Curve", figsize=(fig_size_px / dpi, fig_size_px / dpi), dpi=dpi
+        "Lissajous Curve", figsize=get_figsize(params), dpi=params.DPI
     )
     state.ax = state.fig_plot.add_subplot(111)
     bg_color = get_bg_color(params)
     state.fig_plot.patch.set_facecolor(bg_color)
     state.ax.set_facecolor(bg_color)
+    print(f"  Background color: {bg_color}")
+
+    # Connect hover event handler if point labels are enabled
+    if params.ENABLE_POINT_LABELS:
+        state.fig_plot.canvas.mpl_connect("motion_notify_event", lambda e: on_hover(e, state))
+        print("  Point hover labels enabled")
 
     update_plot(state)
 
@@ -742,10 +880,14 @@ def create_ui(state: UIState):
 
 
 def watch_params_file(state: UIState):
+    print(f"Starting parameter file watcher for '{PARAMS_FILE}' (checking every {WATCH_INTERVAL_SEC}s)")
     last_mtime = os.path.getmtime(PARAMS_FILE) if os.path.exists(PARAMS_FILE) else None
+    if last_mtime:
+        print(f"  Initial file mtime: {last_mtime}")
     while not state.params_watcher_stop.is_set():
         time.sleep(WATCH_INTERVAL_SEC)
         if state.fig_plot is not None and not plt.fignum_exists(state.fig_plot.number):
+            print("  Figure closed, stopping parameter watcher")
             state.params_watcher_stop.set()
             break
         try:
@@ -753,6 +895,7 @@ def watch_params_file(state: UIState):
         except FileNotFoundError:
             mtime = None
         if mtime and (last_mtime is None or mtime > last_mtime):
+            print(f"  Parameter file changed (mtime: {last_mtime} -> {mtime}), queuing reload...")
             state.params_reload_queue.put(load_parameters(PARAMS_FILE))
             last_mtime = mtime
 
@@ -765,6 +908,7 @@ def poll_params_queue(state: UIState):
     except queue.Empty:
         pass
     if latest:
+        print("Polling parameter queue: new parameters detected, applying...")
         apply_params_to_ui(state, latest)
     return True
 
@@ -774,9 +918,17 @@ def poll_params_queue(state: UIState):
 # ============================================================================
 
 
-def main(save_gif: bool = False):
+def main(save_gif: bool = False, save_renders: bool = True):
+    print("=" * 60)
+    print("Lissajous Curve Generator - Starting")
+    print("=" * 60)
     params = load_parameters()
-    state = UIState(params, save_gif=save_gif)
+    print(f"Loaded parameters: A={params.A}, B={params.B}, DELTA={params.DELTA:.4f}")
+    state = UIState(params, save_gif=save_gif, save_renders=save_renders)
+    if save_gif:
+        print("GIF export enabled")
+    if not save_renders:
+        print("Render saving disabled")
 
     create_ui(state)
 
@@ -787,12 +939,14 @@ def main(save_gif: bool = False):
     # Start watcher
     watcher = threading.Thread(target=watch_params_file, args=(state,), daemon=True)
     watcher.start()
+    print("Parameter file watcher thread started")
 
     # Timer-based queue polling
     if state.fig_plot:
         timer = state.fig_plot.canvas.new_timer(interval=WATCH_INTERVAL_MS)
         timer.add_callback(poll_params_queue, state)
         timer.start()
+        print(f"Parameter queue polling timer started (interval={WATCH_INTERVAL_MS}ms)")
 
         state.fig_plot.canvas.mpl_connect(
             "close_event", lambda e: state.params_watcher_stop.set()
@@ -800,6 +954,8 @@ def main(save_gif: bool = False):
 
     if state.fig_plot:
         state.fig_plot.show()
+        print("Figure window opened")
+    print("Entering main event loop...")
     plt.show()
 
 
@@ -810,10 +966,21 @@ if __name__ == "__main__":
         action="store_true",
         help="Export animation to GIF after loading/updating parameters",
     )
+    parser.add_argument(
+        "--save-renders",
+        action="store_true",
+        default=False,
+        help="Save render outputs (SVG, PNG, icons) when plot is updated (default: True)",
+    )
     args = parser.parse_args()
 
     try:
-        main(save_gif=args.save_gif)
+        main(save_gif=args.save_gif, save_renders=args.save_renders)
     except KeyboardInterrupt:
-        print("Exiting...")
+        print("\nKeyboard interrupt received, exiting...")
+        plt.close("all")
+    except Exception as e:
+        print(f"\nFatal error: {e}")
+        import traceback
+        traceback.print_exc()
         plt.close("all")

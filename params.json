@@ -6,7 +6,7 @@
     -0.2,
     0.9
   ],
-  "N_SAMPLES": 1000,
+  "N_SAMPLES": 4000,
   "SAMPLE_MULTIPLIER": 1.0,
   "CLIP_START": 0.0,
   "CLIP_END": 0.95,
@@ -27,6 +27,7 @@
     "dark_purple": "#1f153f",
     "orange": "#ec9003"
   },
+  "GLOBAL_ALPHA": 1.0,
   "CUSTOM_COLORS": [
     {
       "position": 0.0,
@@ -113,8 +114,7 @@
   "ANIMATION_FRAMES": 60,
   "WAVE_WIDTH": 0.15,
   "WAVE_BRIGHTNESS": 2.5,
-  "GLOBAL_ALPHA": 0.95,
-  "ENABLE_LABELS": true,
+  "ENABLE_POINT_LABELS": true,
   "ICON_SIZES_PX": [
     16,
     32,
