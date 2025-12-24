@@ -797,8 +797,6 @@ def _generate_plot_on_axis(target_ax, params: LissajousParams, wave_position=Non
 
 def generate_animation_frame(params: LissajousParams, frame_num, total_frames):
     wave_position = frame_num / total_frames
-    if frame_num % 10 == 0 and frame_num > 0:
-        print(f"    Generating frame {frame_num}/{total_frames} (wave_position={wave_position:.3f})")
     temp_fig = Figure(figsize=get_figsize(params), dpi=params.DPI)
     bg_color = get_bg_color(params)
     temp_fig.patch.set_facecolor(bg_color)
@@ -820,6 +818,8 @@ def generate_animation_frame(params: LissajousParams, frame_num, total_frames):
     img = Image.open(buf).convert("RGBA")
     frame = np.array(img)
     buf.close()
+    temp_fig.clear()
+    plt.close(temp_fig)
     return frame
 
 
@@ -827,19 +827,32 @@ def export_animation_to_gif(params: LissajousParams):
     frames_count = int(params.ANIMATION_FRAMES)
     speed = params.ANIMATION_SPEED
     print(f"Starting animation export: {frames_count} frames at {speed}x speed...")
+    import sys
 
     frames = []
-    for i in range(frames_count):
-        if i % 10 == 0:
-            print(f"  Frame {i+1}/{frames_count}...")
-        frames.append(generate_animation_frame(params, i, frames_count))
+    try:
+        for i in range(frames_count):
+            if i % 10 == 0 or i == frames_count - 1:
+                print(f"  Frame {i+1}/{frames_count}...", flush=True)
+            try:
+                frame = generate_animation_frame(params, i, frames_count)
+                frames.append(frame)
+            except Exception as e:
+                print(f"    Error generating frame {i+1}: {e}", flush=True)
+                raise
 
-    duration = 1.0 / (frames_count * speed)
-    output_path = os.path.join(OUTPUT_DIR, f"{OUTPUT_BASENAME}_animation.gif")
-    os.makedirs(OUTPUT_DIR, exist_ok=True)
-    print(f"Exporting GIF to {output_path} (duration={duration:.4f}s per frame, total={duration*frames_count:.2f}s)...")
-    imageio.mimsave(output_path, frames, duration=duration, loop=0)
-    print(f"Animation exported successfully! ({len(frames)} frames, {os.path.getsize(output_path) / 1024 / 1024:.2f} MB)")
+        duration = 1.0 / (frames_count * speed)
+        output_path = os.path.join(OUTPUT_DIR, f"{OUTPUT_BASENAME}_animation.gif")
+        os.makedirs(OUTPUT_DIR, exist_ok=True)
+        print(f"Exporting GIF to {output_path} (duration={duration:.4f}s per frame, total={duration*frames_count:.2f}s)...", flush=True)
+        imageio.mimsave(output_path, frames, duration=duration, loop=0)
+        file_size_mb = os.path.getsize(output_path) / 1024 / 1024
+        print(f"Animation exported successfully! ({len(frames)} frames, {file_size_mb:.2f} MB)", flush=True)
+    except Exception as e:
+        print(f"Error during animation export: {e}", flush=True)
+        import traceback
+        traceback.print_exc()
+        raise
 
 
 # ============================================================================
