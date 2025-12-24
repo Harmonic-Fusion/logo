@@ -157,7 +157,7 @@ def resolve_color_reference(color, crayons):
 
 
 def create_custom_colormap(color_stops: List[ColorStop], crayons=None, cyclical=True):
-    """Create a custom colormap from color stops."""
+    """Create a custom colormap from color stops using high-resolution interpolation."""
     print(f"Creating custom colormap with {len(color_stops)} color stops (cyclical={cyclical})")
     crayons = crayons or {}
     resolved_stops = []
@@ -192,26 +192,53 @@ def create_custom_colormap(color_stops: List[ColorStop], crayons=None, cyclical=
             }
         )
 
-    cdict: Dict[str, List[Tuple[float, float, float]]] = {
-        "red": [],
-        "green": [],
-        "blue": [],
-        "alpha": [],
-    }
+    # Extract positions and convert colors to RGB arrays
+    positions = np.array([sd["position"] for sd in sorted_stops])
+    rgb_list: List[List[float]] = []
+    alpha_list: List[float] = []
     for sd in sorted_stops:
-        pos, color = sd["position"], sd["color"]
-        alpha_val = sd["alpha"]
         try:
-            rgb = hex_to_rgb(color)
+            rgb = hex_to_rgb(sd["color"])
         except ValueError:
             rgb = hex_to_rgb("#0000ff")
-        r, g, b = rgb[0], rgb[1], rgb[2]
-        cdict["red"].append((pos, r, r))
-        cdict["green"].append((pos, g, g))
-        cdict["blue"].append((pos, b, b))
-        cdict["alpha"].append((pos, alpha_val, alpha_val))
+        rgb_list.append(rgb)
+        alpha_list.append(sd["alpha"])
+    
+    rgb_colors = np.array(rgb_list)
+    alpha_values = np.array(alpha_list)
 
-    return LinearSegmentedColormap("custom", cdict)  # type: ignore[arg-type]
+    # Generate high-resolution color array (4096 samples for smooth interpolation)
+    n_samples = 4096
+    sample_positions = np.linspace(0.0, 1.0, n_samples)
+    
+    # Use cubic interpolation for smooth color transitions
+    if len(positions) >= 4:
+        interp_kind = "cubic"
+    elif len(positions) >= 2:
+        interp_kind = "quadratic" if len(positions) >= 3 else "linear"
+    else:
+        interp_kind = "linear"
+    
+    # Interpolate RGB channels and alpha separately
+    interp_r = interp1d(positions, rgb_colors[:, 0], kind=interp_kind, 
+                       bounds_error=False, fill_value="extrapolate")
+    interp_g = interp1d(positions, rgb_colors[:, 1], kind=interp_kind,
+                       bounds_error=False, fill_value="extrapolate")
+    interp_b = interp1d(positions, rgb_colors[:, 2], kind=interp_kind,
+                       bounds_error=False, fill_value="extrapolate")
+    interp_a = interp1d(positions, alpha_values, kind=interp_kind,
+                       bounds_error=False, fill_value="extrapolate")
+    
+    r_samples = np.clip(interp_r(sample_positions), 0, 1)
+    g_samples = np.clip(interp_g(sample_positions), 0, 1)
+    b_samples = np.clip(interp_b(sample_positions), 0, 1)
+    a_samples = np.clip(interp_a(sample_positions), 0, 1)
+    
+    # Combine into RGBA array
+    high_res_colors = np.column_stack([r_samples, g_samples, b_samples, a_samples])
+    
+    # Create colormap from high-resolution color list
+    return LinearSegmentedColormap.from_list("custom", high_res_colors, N=n_samples)
 
 
 def apply_color_filter_to_cmap(cmap, filter_name):
