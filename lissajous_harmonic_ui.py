@@ -57,13 +57,13 @@ COLOR_FILTER_MATRICES = {
 
 
 class ColorStop(BaseModel):
-    position: float
+    position: float  # Normalized position [0, 1] relative to clipped range (CLIP_START to CLIP_END)
     color: Union[str, List[float]]  # Support hex or RGB [0-1]
     alpha: float = 1.0
 
 
 class ZOrderSegment(BaseModel):
-    position: float
+    position: float  # Normalized position [0, 1] relative to clipped range (CLIP_START to CLIP_END)
     z: float
 
 
@@ -71,11 +71,11 @@ class LissajousParams(BaseModel):
     A: float = 2.0
     B: float = 3.0
     DELTA: float = np.pi / 4
-    CYCLES: List[float] = [0.0, 1.1]
+    CYCLES: List[float] = [0.0, 1.0]
     N_SAMPLES: int = 6000
     SAMPLE_MULTIPLIER: float = 2.0
-    CLIP_START: float = 0.0
-    CLIP_END: float = 1.0
+    CLIP_START: float = 0.0  # Normalized start position [0, 1] relative to CYCLES range
+    CLIP_END: float = 1.0  # Normalized end position [0, 1] relative to CYCLES range
     ROTATION_ANGLE: float = -90.0
     COLORMAP: str = "winter"
     COLOR_FILTER: str = "none"
@@ -317,11 +317,29 @@ def calculate_max_x_position(params: LissajousParams):
             cos_a, sin_a = np.cos(angle_rad), np.sin(angle_rad)
             x, y = x * cos_a - y * sin_a, x * sin_a + y * cos_a
 
-        normalized_position = np.linspace(0, 1, n_samples)
-        clip_mask = (normalized_position >= params.CLIP_START) & (
-            normalized_position <= params.CLIP_END
-        )
-        x_clipped, pos_clipped = x[clip_mask], normalized_position[clip_mask]
+        # Convert normalized CLIP_START/CLIP_END to actual t values based on CYCLES range
+        t_start = start_cycle * 2 * np.pi
+        t_end = end_cycle * 2 * np.pi
+        clip_t_start = t_start + params.CLIP_START * (t_end - t_start)
+        clip_t_end = t_start + params.CLIP_END * (t_end - t_start)
+        
+        # Clip based on t values
+        clip_mask = (t >= clip_t_start) & (t <= clip_t_end)
+        x_clipped, t_clipped = x[clip_mask], t[clip_mask]
+        
+        # Normalize position for finding max
+        if len(t_clipped) > 0:
+            t_min, t_max = t_clipped.min(), t_clipped.max()
+            if t_max > t_min:
+                pos_clipped = (t_clipped - t_min) / (t_max - t_min)
+            else:
+                pos_clipped = np.zeros_like(t_clipped)
+        else:
+            pos_clipped = np.array([])
+        
+        if len(pos_clipped) == 0:
+            print("Warning: No points after clipping in calculate_max_x_position")
+            return None
 
         max_pos = float(pos_clipped[np.argmax(x_clipped)])
         print(f"Max x position calculated: {max_pos:.6f}")
@@ -450,13 +468,27 @@ def update_plot(state: UIState, wave_position=None):
         cos_a, sin_a = np.cos(angle_rad), np.sin(angle_rad)
         x, y = x * cos_a - y * sin_a, x * sin_a + y * cos_a
 
-    normalized_position = np.linspace(0, 1, n_samples)
-    clip_mask = (normalized_position >= params.CLIP_START) & (
-        normalized_position <= params.CLIP_END
-    )
+    # Convert normalized CLIP_START/CLIP_END to actual t values based on CYCLES range
+    t_start = start_cycle * 2 * np.pi
+    t_end = end_cycle * 2 * np.pi
+    clip_t_start = t_start + params.CLIP_START * (t_end - t_start)
+    clip_t_end = t_start + params.CLIP_END * (t_end - t_start)
+    
+    # Clip based on t values
+    clip_mask = (t >= clip_t_start) & (t <= clip_t_end)
     x_clipped, y_clipped, t_clipped = x[clip_mask], y[clip_mask], t[clip_mask]
-    position_clipped = normalized_position[clip_mask]
-    print(f"After clipping: {len(x_clipped)} points (clip range: [{params.CLIP_START}, {params.CLIP_END}])")
+    
+    # Normalize position_clipped to [0, 1] for color mapping
+    if len(t_clipped) > 0:
+        t_min, t_max = t_clipped.min(), t_clipped.max()
+        if t_max > t_min:
+            position_clipped = (t_clipped - t_min) / (t_max - t_min)
+        else:
+            position_clipped = np.zeros_like(t_clipped)
+    else:
+        position_clipped = np.array([])
+    
+    print(f"After clipping: {len(x_clipped)} points (normalized clip: [{params.CLIP_START:.4f}, {params.CLIP_END:.4f}], t range: [{clip_t_start:.4f}, {clip_t_end:.4f}] radians)")
 
     if params.CUSTOM_COLORS and len(params.CUSTOM_COLORS) >= 2:
         cmap = create_custom_colormap(
@@ -671,12 +703,25 @@ def _generate_plot_on_axis(target_ax, params: LissajousParams, wave_position=Non
         cos_a, sin_a = np.cos(angle_rad), np.sin(angle_rad)
         x, y = x * cos_a - y * sin_a, x * sin_a + y * cos_a
 
-    normalized_position = np.linspace(0, 1, n_samples)
-    clip_mask = (normalized_position >= params.CLIP_START) & (
-        normalized_position <= params.CLIP_END
-    )
+    # Convert normalized CLIP_START/CLIP_END to actual t values based on CYCLES range
+    t_start = start_cycle * 2 * np.pi
+    t_end = end_cycle * 2 * np.pi
+    clip_t_start = t_start + params.CLIP_START * (t_end - t_start)
+    clip_t_end = t_start + params.CLIP_END * (t_end - t_start)
+    
+    # Clip based on t values
+    clip_mask = (t >= clip_t_start) & (t <= clip_t_end)
     x_clipped, y_clipped, t_clipped = x[clip_mask], y[clip_mask], t[clip_mask]
-    position_clipped = normalized_position[clip_mask]
+    
+    # Normalize position_clipped to [0, 1] for color mapping
+    if len(t_clipped) > 0:
+        t_min, t_max = t_clipped.min(), t_clipped.max()
+        if t_max > t_min:
+            position_clipped = (t_clipped - t_min) / (t_max - t_min)
+        else:
+            position_clipped = np.zeros_like(t_clipped)
+    else:
+        position_clipped = np.array([])
 
     if params.CUSTOM_COLORS and len(params.CUSTOM_COLORS) >= 2:
         cmap = create_custom_colormap(

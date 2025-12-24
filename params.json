@@ -2,14 +2,10 @@
   "A": 2.0,
   "B": 3.0,
   "DELTA": 0.7853981633974483,
-  "CYCLES": [
-    -0.2,
-    0.9
-  ],
   "N_SAMPLES": 4000,
   "SAMPLE_MULTIPLIER": 1.0,
   "CLIP_START": 0.0,
-  "CLIP_END": 0.95,
+  "CLIP_END": 1.0,
   "ROTATION_ANGLE": -90.0,
   "COLORMAP": "hot",
   "COLOR_FILTER": "none",
@@ -31,48 +27,39 @@
   "CUSTOM_COLORS": [
     {
       "position": 0.0,
-      "color": "CRAYONS.blue",
-      "alpha": 1.0
+      "color": "CRAYONS.green"
     },
     {
       "position": 0.05,
-      "color": "CRAYONS.light_blue",
-      "alpha": 1.0
+      "color": "CRAYONS.light_green"
     },
     {
-      "position": 0.12,
-      "color": "CRAYONS.green",
-      "alpha": 1.0
+      "position": 0.086,
+      "color": "CRAYONS.green"
     },
     {
-      "position": 0.23,
-      "color": "CRAYONS.light_green",
-      "alpha": 1.0
+      "position": 0.15,
+      "color": "CRAYONS.dark_green"
     },
     {
-      "position": 0.26,
-      "color": "CRAYONS.green",
-      "alpha": 1.0
+      "position": 0.295,
+      "color": "CRAYONS.xdark_blue"
     },
     {
-      "position": 0.32,
-      "color": "CRAYONS.dark_green",
-      "alpha": 1.0
+      "position": 0.75,
+      "color": "CRAYONS.dark_blue"
     },
     {
-      "position": 0.45,
-      "color": "CRAYONS.xdark_blue",
-      "alpha": 1.0
+      "position": 0.8,
+      "color": "CRAYONS.blue"
     },
     {
-      "position": 0.85,
-      "color": "CRAYONS.dark_blue",
-      "alpha": 1.0
+      "position": 0.83,
+      "color": "CRAYONS.light_blue"
     },
     {
-      "position": 0.9,
-      "color": "CRAYONS.blue",
-      "alpha": 1.0
+      "position": 0.92,
+      "color": "CRAYONS.green"
     }
   ],
   "FIG_SIZE_PX": 1000,
@@ -89,20 +76,29 @@
   "WEIGHT_X_BLEND_MAX": 0.689,
   "AXIS_LIMIT": 1.5,
   "Z_ORDER_SEGMENTS": [
+
     {
-      "position": 0.0,
-      "z": 1.0
+      "position": 0.053,
+      "z": 2.0
     },
     {
-      "position": 0.23,
-      "z": 1.0
-    },
-    {
-      "position": 0.261,
+      "position": 0.0871,
       "z": 0.0
     },
     {
+      "position": 0.4,
+      "z": 1.0
+    },
+    {
+      "position": 0.6,
+      "z": 1.0
+    },    
+    {
       "position": 0.8,
+      "z": 2.0
+    },
+    {
+      "position": 0.90,
       "z": 2.0
     }
   ],
